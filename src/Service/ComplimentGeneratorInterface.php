@@ -1,8 +1,12 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Service;
+
+use App\Dto\ComplimentContext;
 
 interface ComplimentGeneratorInterface
 {
-    public function generateCompliment(?string $name = null, string $role = 'wife', array $previousCompliments = []): string;
+    public function generateCompliment(ComplimentContext $context): string;
 }

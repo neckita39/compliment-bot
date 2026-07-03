@@ -44,18 +44,31 @@ class Bitrix24Subscription
     private ?\DateTimeInterface $weekendTime = null;
 
     #[ORM\Column(type: Types::INTEGER)]
-    private int $historyContextSize = 1;
+    private int $historyContextSize = 10;
 
     #[ORM\Column(type: Types::BOOLEAN, options: ['default' => false])]
     private bool $weekendEnabled = false;
+
+    #[ORM\Column(length: 50)]
+    private string $role = 'teammate';
+
+    #[ORM\Column(type: Types::TEXT, nullable: true)]
+    private ?string $profileNotes = null;
+
+    #[ORM\Column(type: Types::DATE_MUTABLE, nullable: true)]
+    private ?\DateTimeInterface $birthday = null;
+
+    #[ORM\Column(type: Types::DATE_MUTABLE, nullable: true)]
+    private ?\DateTimeInterface $lastScheduledDate = null;
 
     public function __construct()
     {
         $this->createdAt = new \DateTime();
         $this->weekdayTime = new \DateTime('10:25:00');
         $this->weekendTime = new \DateTime('10:25:00');
-        $this->historyContextSize = 1;
+        $this->historyContextSize = 10;
         $this->weekendEnabled = false;
+        $this->role = 'teammate';
     }
 
     public function getId(): ?int
@@ -179,6 +192,54 @@ class Bitrix24Subscription
     public function setWeekendEnabled(bool $weekendEnabled): static
     {
         $this->weekendEnabled = $weekendEnabled;
+
+        return $this;
+    }
+
+    public function getRole(): string
+    {
+        return $this->role;
+    }
+
+    public function setRole(string $role): static
+    {
+        $this->role = $role;
+
+        return $this;
+    }
+
+    public function getProfileNotes(): ?string
+    {
+        return $this->profileNotes;
+    }
+
+    public function setProfileNotes(?string $profileNotes): static
+    {
+        $this->profileNotes = $profileNotes;
+
+        return $this;
+    }
+
+    public function getBirthday(): ?\DateTimeInterface
+    {
+        return $this->birthday;
+    }
+
+    public function setBirthday(?\DateTimeInterface $birthday): static
+    {
+        $this->birthday = $birthday;
+
+        return $this;
+    }
+
+    public function getLastScheduledDate(): ?\DateTimeInterface
+    {
+        return $this->lastScheduledDate;
+    }
+
+    public function setLastScheduledDate(?\DateTimeInterface $lastScheduledDate): static
+    {
+        $this->lastScheduledDate = $lastScheduledDate;
 
         return $this;
     }

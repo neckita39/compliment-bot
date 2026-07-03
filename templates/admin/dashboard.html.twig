@@ -308,6 +308,14 @@
                                                 <input type="checkbox" name="weekend_enabled" {% if sub.weekendEnabled %}checked{% endif %}>
                                                 <span>📅 Выходные</span>
                                             </label>
+                                            <label>
+                                                <span>🎂 ДР:</span>
+                                                <input type="date" name="birthday" value="{{ sub.birthday ? sub.birthday|date('Y-m-d') : '' }}">
+                                            </label>
+                                            <label>
+                                                <span>📝 Заметки:</span>
+                                                <textarea name="profile_notes" rows="3" placeholder="Интересы, профессия, стиль — их видит AI" style="width: 100%; padding: 6px 10px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; font-family: inherit;">{{ sub.profileNotes }}</textarea>
+                                            </label>
                                         </div>
                                         <button type="submit" class="btn-small btn-save">💾 Сохранить</button>
                                     </form>

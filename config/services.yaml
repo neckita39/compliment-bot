@@ -5,16 +5,24 @@
 # https://symfony.com/doc/current/best_practices.html#use-parameters-for-application-configuration
 parameters:
     telegram_bot_token: '%env(TELEGRAM_BOT_TOKEN)%'
-    deepseek_api_key: '%env(DEEPSEEK_API_KEY)%'
     gigachat_client_id: '%env(GIGACHAT_CLIENT_ID)%'
     gigachat_client_secret: '%env(GIGACHAT_CLIENT_SECRET)%'
     admin_password: '%env(ADMIN_PASSWORD)%'
     admin_username: '%env(ADMIN_USERNAME)%'
+    admin_chat_id: '%env(ADMIN_CHAT_ID)%'
     bitrix24_portal_url: '%env(BITRIX24_PORTAL_URL)%'
     bitrix24_webhook_user_id: '%env(BITRIX24_WEBHOOK_USER_ID)%'
     bitrix24_webhook_token: '%env(BITRIX24_WEBHOOK_TOKEN)%'
     bitrix24_bot_id: '%env(BITRIX24_BOT_ID)%'
     bitrix24_bot_client_id: '%env(BITRIX24_BOT_CLIENT_ID)%'
+    # Параметры генерации (правятся без кода)
+    gigachat_model: 'GigaChat'
+    gigachat_temperature: 0.9
+    gigachat_max_tokens: 300
+    # Вероятность «особой формы» планового комплимента (хайку и т.п.)
+    compliment_style_probability: 0.2
+    # Дефолт, если переменная не задана в .env
+    env(ADMIN_CHAT_ID): ''
 
 services:
     # default configuration for services in *this* file
@@ -38,17 +46,24 @@ services:
         arguments:
             $botToken: '%telegram_bot_token%'
 
-    App\Service\DeepSeekService:
-        arguments:
-            $apiKey: '%deepseek_api_key%'
-
     App\Service\GigaChatService:
         arguments:
             $clientId: '%gigachat_client_id%'
             $clientSecret: '%gigachat_client_secret%'
+            $model: '%gigachat_model%'
+            $temperature: '%gigachat_temperature%'
+            $maxTokens: '%gigachat_max_tokens%'
 
-    # Alias for the AI service (switch between DeepSeek and GigaChat)
-    App\Service\ComplimentGeneratorInterface: '@App\Service\GigaChatService'
+    App\Service\AdminNotifier:
+        arguments:
+            $adminChatId: '%admin_chat_id%'
+
+    App\Service\StylePicker:
+        arguments:
+            $probability: '%compliment_style_probability%'
+
+    # Цепочка фоллбэков: GigaChat → заготовленные сообщения
+    App\Service\ComplimentGeneratorInterface: '@App\Service\ChainComplimentGenerator'
 
     App\Command\BotPollingCommand:
         arguments:

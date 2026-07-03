@@ -184,6 +184,9 @@ class TelegramService
                 [
                     ['text' => $weekendLabel, 'callback_data' => 'toggle_weekend'],
                 ],
+                [
+                    ['text' => '📊 Моя статистика', 'callback_data' => 'my_stats'],
+                ],
             ],
         ];
     }
@@ -245,6 +248,7 @@ class TelegramService
                 [['text' => $toggleText, 'callback_data' => 'admin_toggle_' . $id]],
                 [['text' => '⏰ Время (будни)', 'callback_data' => 'admin_chwdt_' . $id]],
                 [['text' => '⏰ Время (выходные)', 'callback_data' => 'admin_chwet_' . $id]],
+                [['text' => '👤 Профиль', 'callback_data' => 'admin_prof_' . $id]],
                 [['text' => '📜 История', 'callback_data' => 'admin_hist_' . $id]],
                 [['text' => '💌 Отправить комплимент', 'callback_data' => 'admin_send_' . $id]],
                 [['text' => '◀️ Назад к списку', 'callback_data' => 'admin_list']],
@@ -270,6 +274,7 @@ class TelegramService
                 [['text' => "📱 Telegram ({$tgCount})", 'callback_data' => 'admin_list']],
                 [['text' => "💼 Битрикс24 ({$b24Count})", 'callback_data' => 'b24_list']],
                 [['text' => '➕ Добавить Б24 подписчика', 'callback_data' => 'b24_add']],
+                [['text' => '📢 Массовая рассылка', 'callback_data' => 'admin_bc']],
             ],
         ];
     }
@@ -316,6 +321,7 @@ class TelegramService
                 [['text' => $toggleText, 'callback_data' => 'b24_toggle_' . $id]],
                 [['text' => '⏰ Время (будни)', 'callback_data' => 'b24_chwdt_' . $id]],
                 [['text' => '⏰ Время (выходные)', 'callback_data' => 'b24_chwet_' . $id]],
+                [['text' => '👤 Профиль', 'callback_data' => 'b24_prof_' . $id]],
                 [['text' => '📜 История', 'callback_data' => 'b24_hist_' . $id]],
                 [['text' => '💌 Отправить комплимент', 'callback_data' => 'b24_send_' . $id]],
                 [['text' => '🗑 Удалить', 'callback_data' => 'b24_delete_' . $id]],

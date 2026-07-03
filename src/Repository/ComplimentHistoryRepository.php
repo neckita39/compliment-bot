@@ -43,6 +43,32 @@ class ComplimentHistoryRepository extends ServiceEntityRepository
     }
 
     /**
+     * Уникальные даты отправки ('Y-m-d') по убыванию — для подсчёта стрика.
+     *
+     * @return string[]
+     */
+    public function findRecentSentDates(Subscription $subscription, int $limit = 365): array
+    {
+        $rows = $this->createQueryBuilder('ch')
+            ->select('ch.sentAt')
+            ->where('ch.subscription = :subscription')
+            ->setParameter('subscription', $subscription)
+            ->orderBy('ch.sentAt', 'DESC')
+            ->setMaxResults($limit)
+            ->getQuery()
+            ->getSingleColumnResult();
+
+        $dates = array_map(
+            static fn($sentAt) => $sentAt instanceof \DateTimeInterface
+                ? $sentAt->format('Y-m-d')
+                : (new \DateTime((string) $sentAt))->format('Y-m-d'),
+            $rows
+        );
+
+        return array_values(array_unique($dates));
+    }
+
+    /**
      * @return string[]
      */
     public function findRecentTexts(Subscription $subscription, int $limit = 50): array

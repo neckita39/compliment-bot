@@ -1,18 +1,19 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Command;
 
-use App\Entity\Bitrix24ComplimentHistory;
 use App\Entity\Bitrix24Subscription;
-use App\Entity\ComplimentHistory;
 use App\Entity\Subscription;
 use App\Enum\Role;
+use App\Message\BroadcastMessage;
 use App\Repository\Bitrix24ComplimentHistoryRepository;
 use App\Repository\Bitrix24SubscriptionRepository;
 use App\Repository\ComplimentHistoryRepository;
 use App\Repository\SubscriptionRepository;
 use App\Service\Bitrix24Service;
-use App\Service\ComplimentGeneratorInterface;
+use App\Service\ComplimentService;
 use App\Service\TelegramService;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
@@ -21,6 +22,7 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Symfony\Component\Messenger\MessageBusInterface;
 
 #[AsCommand(
     name: 'app:bot:polling',
@@ -30,15 +32,19 @@ class BotPollingCommand extends Command
 {
     private array $pendingAction = [];
 
+    /** @var array<string, array{platform: string, mode: string, text: ?string}> */
+    private array $pendingBroadcast = [];
+
     public function __construct(
         private TelegramService $telegramService,
-        private ComplimentGeneratorInterface $complimentGenerator,
+        private ComplimentService $complimentService,
         private SubscriptionRepository $subscriptionRepository,
         private ComplimentHistoryRepository $complimentHistoryRepository,
         private Bitrix24SubscriptionRepository $b24SubscriptionRepository,
         private Bitrix24ComplimentHistoryRepository $b24ComplimentHistoryRepository,
         private Bitrix24Service $bitrix24Service,
         private EntityManagerInterface $entityManager,
+        private MessageBusInterface $bus,
         private LoggerInterface $logger,
         private string $adminUsername = ''
     ) {
@@ -67,6 +73,15 @@ class BotPollingCommand extends Command
             } catch (\Exception $e) {
                 $this->logger->error('Polling error', ['error' => $e->getMessage()]);
                 $io->error('Error: ' . $e->getMessage());
+
+                // Закрытый EntityManager не восстановить внутри процесса:
+                // выходим с ошибкой, Supervisor перезапустит бота чистым
+                if (!$this->entityManager->isOpen()) {
+                    $this->logger->critical('EntityManager closed, restarting process');
+                    $io->error('EntityManager closed, exiting for supervisor restart');
+                    return Command::FAILURE;
+                }
+
                 sleep(5); // Wait 5 seconds before retry
             }
         }
@@ -166,6 +181,7 @@ class BotPollingCommand extends Command
             'compliment' => $this->handleComplimentNow($chatId, $callbackQuery, $callbackQueryId),
             'choose_role' => $this->handleChooseRole($chatId, $callbackQueryId),
             'toggle_weekend' => $this->handleToggleWeekend($chatId, $callbackQueryId),
+            'my_stats' => $this->handleMyStats($chatId, $callbackQueryId),
             default => null,
         };
     }
@@ -269,49 +285,47 @@ TEXT;
     {
         $this->telegramService->answerCallbackQuery($callbackQueryId);
 
-        $firstName = $callbackQuery['from']['first_name'] ?? null;
-
-        // Get role from subscription or default to 'wife'
         $subscription = $this->subscriptionRepository->findOneByChatId($chatId);
-        $role = $subscription ? $subscription->getRole() : 'neutral';
-
-        $previousCompliments = $subscription
-            ? $this->complimentHistoryRepository->findRecentTexts($subscription, $subscription->getHistoryContextSize())
-            : [];
 
         try {
-            $compliment = $this->complimentGenerator->generateCompliment($firstName, $role, $previousCompliments);
-
-            $emoji = Role::from($role)->emoji();
-            $this->telegramService->sendMessage($chatId, "{$emoji} {$compliment}");
-
-            // Update last compliment timestamp and save history
             if ($subscription) {
-                $subscription->setLastComplimentAt(new \DateTime());
-
-                $history = new ComplimentHistory();
-                $history->setSubscription($subscription);
-                $history->setComplimentText($compliment);
-                $this->entityManager->persist($history);
-
-                $this->entityManager->flush();
+                $this->complimentService->sendToTelegram($subscription);
+            } else {
+                $firstName = $callbackQuery['from']['first_name'] ?? null;
+                $this->complimentService->sendAdhocToTelegram($chatId, $firstName, Role::Neutral);
             }
-        } catch (\Symfony\Component\HttpClient\Exception\ClientException $e) {
-            // Parse API error response
-            try {
-                $response = $e->getResponse();
-                $data = $response->toArray(false);
-                $errorMsg = $data['error']['message'] ?? $data['message'] ?? json_encode($data);
-                $this->telegramService->sendMessage(
-                    $chatId,
-                    "❌ Ошибка AI API:\n\n{$errorMsg}"
-                );
-            } catch (\Exception $ex) {
-                $this->telegramService->sendMessage($chatId, "❌ Ошибка API: " . $e->getMessage());
-            }
-        } catch (\Exception $e) {
-            $this->telegramService->sendMessage($chatId, "❌ Ошибка: " . $e->getMessage());
+        } catch (\Throwable $e) {
+            // Генерация не бросает исключений (есть фоллбэк) — сюда попадает
+            // только неудачная доставка в этот же чат, слать туда ошибку смысла нет
+            $this->logger->error('Compliment-now failed', ['chat_id' => $chatId, 'error' => $e->getMessage()]);
         }
+    }
+
+    private function handleMyStats(string $chatId, string $callbackQueryId): void
+    {
+        $subscription = $this->subscriptionRepository->findOneByChatId($chatId);
+
+        if (!$subscription) {
+            $this->telegramService->answerCallbackQuery($callbackQueryId, 'Сначала подпишись! 💝');
+            return;
+        }
+
+        $this->telegramService->answerCallbackQuery($callbackQueryId);
+
+        $stats = $this->complimentService->getTelegramStats($subscription);
+        $since = $subscription->getCreatedAt()?->format('d.m.Y') ?? '—';
+
+        $streakLine = $stats['streak'] >= 2
+            ? "🔥 Стрик: {$stats['streak']} дн. подряд\n"
+            : '';
+
+        $this->telegramService->sendMessage(
+            $chatId,
+            "📊 Твоя статистика:\n\n"
+            . "💌 Получено сообщений: {$stats['count']}\n"
+            . "📅 Вместе с ботом: {$stats['days']} дн. (с {$since})\n"
+            . $streakLine
+        );
     }
 
     private function handleChooseRole(string $chatId, string $callbackQueryId): void
@@ -400,6 +414,13 @@ TEXT;
             return;
         }
 
+        // Broadcast text input
+        if (preg_match('/^bc_text_(tg|b24)$/', $action, $m)) {
+            $platform = $m[1] === 'tg' ? BroadcastMessage::PLATFORM_TELEGRAM : BroadcastMessage::PLATFORM_BITRIX24;
+            $this->handleBroadcastTextInput($chatId, $platform, $text);
+            return;
+        }
+
         // Time setting for TG subscribers
         if (preg_match('/^set_(weekday|weekend)_time_(\d+)$/', $action, $m)) {
             $this->handleSetTimeInput($chatId, (int) $m[2], $m[1], $text, 'telegram');
@@ -410,6 +431,99 @@ TEXT;
         if (preg_match('/^b24_set_(weekday|weekend)_time_(\d+)$/', $action, $m)) {
             $this->handleSetTimeInput($chatId, (int) $m[2], $m[1], $text, 'bitrix24');
             return;
+        }
+
+        // Profile notes
+        if (preg_match('/^set_profile_notes_(\d+)$/', $action, $m)) {
+            $this->handleProfileNotesInput($chatId, (int) $m[1], $text, 'telegram');
+            return;
+        }
+
+        if (preg_match('/^b24_set_profile_notes_(\d+)$/', $action, $m)) {
+            $this->handleProfileNotesInput($chatId, (int) $m[1], $text, 'bitrix24');
+            return;
+        }
+
+        // Birthday
+        if (preg_match('/^set_birthday_(\d+)$/', $action, $m)) {
+            $this->handleBirthdayInput($chatId, (int) $m[1], $text, 'telegram');
+            return;
+        }
+
+        if (preg_match('/^b24_set_birthday_(\d+)$/', $action, $m)) {
+            $this->handleBirthdayInput($chatId, (int) $m[1], $text, 'bitrix24');
+            return;
+        }
+    }
+
+    private function handleProfileNotesInput(string $chatId, int $subscriptionId, string $text, string $platform): void
+    {
+        $notes = trim($text) === '-' ? null : trim($text);
+
+        if ($platform === 'bitrix24') {
+            $subscription = $this->b24SubscriptionRepository->find($subscriptionId);
+        } else {
+            $subscription = $this->subscriptionRepository->find($subscriptionId);
+        }
+
+        if (!$subscription) {
+            return;
+        }
+
+        $subscription->setProfileNotes($notes);
+        $this->entityManager->flush();
+
+        if ($platform === 'bitrix24') {
+            $this->handleB24Profile($chatId, $subscriptionId, null);
+        } else {
+            $this->handleAdminProfile($chatId, $subscriptionId, null);
+        }
+    }
+
+    private function handleBirthdayInput(string $chatId, int $subscriptionId, string $text, string $platform): void
+    {
+        $text = trim($text);
+        $prefix = $platform === 'bitrix24' ? 'b24_' : '';
+
+        if ($text === '-') {
+            $birthday = null;
+        } else {
+            if (!preg_match('/^(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?$/', $text, $m)) {
+                $this->telegramService->sendMessage($chatId, "❌ Неверный формат. Введите дату как ДД.ММ или ДД.ММ.ГГГГ (или «-», чтобы очистить).");
+                $this->pendingAction[$chatId] = "{$prefix}set_birthday_{$subscriptionId}";
+                return;
+            }
+
+            $day = (int) $m[1];
+            $month = (int) $m[2];
+            $year = isset($m[3]) ? (int) $m[3] : 2000;
+
+            if (!checkdate($month, $day, $year)) {
+                $this->telegramService->sendMessage($chatId, "❌ Такой даты не существует. Попробуйте ещё раз.");
+                $this->pendingAction[$chatId] = "{$prefix}set_birthday_{$subscriptionId}";
+                return;
+            }
+
+            $birthday = new \DateTime(sprintf('%04d-%02d-%02d', $year, $month, $day));
+        }
+
+        if ($platform === 'bitrix24') {
+            $subscription = $this->b24SubscriptionRepository->find($subscriptionId);
+        } else {
+            $subscription = $this->subscriptionRepository->find($subscriptionId);
+        }
+
+        if (!$subscription) {
+            return;
+        }
+
+        $subscription->setBirthday($birthday);
+        $this->entityManager->flush();
+
+        if ($platform === 'bitrix24') {
+            $this->handleB24Profile($chatId, $subscriptionId, null);
+        } else {
+            $this->handleAdminProfile($chatId, $subscriptionId, null);
         }
     }
 
@@ -579,6 +693,273 @@ TEXT;
             return;
         }
 
+        if (preg_match('/^admin_prof_(\d+)$/', $data, $m)) {
+            $this->handleAdminProfile($chatId, (int) $m[1], $messageId);
+            return;
+        }
+
+        if (preg_match('/^admin_pnotes_(\d+)$/', $data, $m)) {
+            $this->handleProfileNotesPrompt($chatId, (int) $m[1], $messageId, 'telegram');
+            return;
+        }
+
+        if (preg_match('/^admin_pbday_(\d+)$/', $data, $m)) {
+            $this->handleBirthdayPrompt($chatId, (int) $m[1], $messageId, 'telegram');
+            return;
+        }
+
+        // ─── Broadcast ───
+        if ($data === 'admin_bc') {
+            unset($this->pendingBroadcast[$chatId]);
+            $this->handleBroadcastMenu($chatId, $messageId);
+            return;
+        }
+
+        if (preg_match('/^admin_bc_p_(tg|b24)$/', $data, $m)) {
+            $this->handleBroadcastModeMenu($chatId, $m[1], $messageId);
+            return;
+        }
+
+        if (preg_match('/^admin_bc_m_(tg|b24)_(text|ai)$/', $data, $m)) {
+            $this->handleBroadcastModeSelected($chatId, $m[1], $m[2], $messageId);
+            return;
+        }
+
+        if ($data === 'admin_bc_go') {
+            $this->handleBroadcastGo($chatId, $messageId);
+            return;
+        }
+    }
+
+    // ─── Broadcast handlers ────────────────────────────────────
+
+    private function handleBroadcastMenu(string $chatId, ?int $messageId): void
+    {
+        $tgCount = count($this->subscriptionRepository->findAllActive());
+        $b24Count = count($this->b24SubscriptionRepository->findAllActive());
+
+        $text = "📢 Массовая рассылка\n\nВыберите платформу:";
+        $keyboard = ['inline_keyboard' => [
+            [['text' => "📱 Telegram ({$tgCount} активных)", 'callback_data' => 'admin_bc_p_tg']],
+            [['text' => "💼 Битрикс24 ({$b24Count} активных)", 'callback_data' => 'admin_bc_p_b24']],
+            [['text' => '◀️ Главное меню', 'callback_data' => 'admin_home']],
+        ]];
+
+        $this->editOrSend($chatId, $messageId, $text, $keyboard);
+    }
+
+    private function handleBroadcastModeMenu(string $chatId, string $platform, ?int $messageId): void
+    {
+        $platformLabel = $platform === 'tg' ? 'Telegram' : 'Битрикс24';
+
+        $text = "📢 Рассылка → {$platformLabel}\n\nЧто отправляем?";
+        $keyboard = ['inline_keyboard' => [
+            [['text' => '✍️ Свой текст', 'callback_data' => "admin_bc_m_{$platform}_text"]],
+            [['text' => '🤖 AI-комплимент каждому', 'callback_data' => "admin_bc_m_{$platform}_ai"]],
+            [['text' => '◀️ Назад', 'callback_data' => 'admin_bc']],
+        ]];
+
+        $this->editOrSend($chatId, $messageId, $text, $keyboard);
+    }
+
+    private function handleBroadcastModeSelected(string $chatId, string $platform, string $mode, ?int $messageId): void
+    {
+        if ($mode === 'text') {
+            $this->pendingAction[$chatId] = "bc_text_{$platform}";
+            $platformLabel = $platform === 'tg' ? 'Telegram' : 'Битрикс24';
+
+            $this->editOrSend(
+                $chatId,
+                $messageId,
+                "✍️ Введите текст рассылки для {$platformLabel} (уйдёт всем активным подписчикам как есть):",
+                ['inline_keyboard' => [[['text' => '◀️ Отмена', 'callback_data' => 'admin_bc']]]]
+            );
+            return;
+        }
+
+        $this->pendingBroadcast[$chatId] = [
+            'platform' => $platform === 'tg' ? BroadcastMessage::PLATFORM_TELEGRAM : BroadcastMessage::PLATFORM_BITRIX24,
+            'mode' => BroadcastMessage::MODE_AI,
+            'text' => null,
+        ];
+
+        $this->showBroadcastConfirmation($chatId, $messageId);
+    }
+
+    private function handleBroadcastTextInput(string $chatId, string $platform, string $text): void
+    {
+        $text = trim($text);
+        if ($text === '') {
+            $this->telegramService->sendMessage($chatId, "❌ Пустой текст. Начните заново: /admin → Рассылка.");
+            return;
+        }
+
+        $this->pendingBroadcast[$chatId] = [
+            'platform' => $platform,
+            'mode' => BroadcastMessage::MODE_TEXT,
+            'text' => $text,
+        ];
+
+        $this->showBroadcastConfirmation($chatId, null);
+    }
+
+    private function showBroadcastConfirmation(string $chatId, ?int $messageId): void
+    {
+        $draft = $this->pendingBroadcast[$chatId] ?? null;
+        if (!$draft) {
+            return;
+        }
+
+        $isTelegram = $draft['platform'] === BroadcastMessage::PLATFORM_TELEGRAM;
+        $platformLabel = $isTelegram ? 'Telegram' : 'Битрикс24';
+        $count = $isTelegram
+            ? count($this->subscriptionRepository->findAllActive())
+            : count($this->b24SubscriptionRepository->findAllActive());
+
+        if ($draft['mode'] === BroadcastMessage::MODE_AI) {
+            $what = 'Каждому будет сгенерирован персональный AI-комплимент (с учётом его роли, профиля и истории).';
+        } else {
+            // Экран подтверждения уходит с parse_mode=HTML — экранируем пользовательский текст
+            $preview = htmlspecialchars(mb_substr($draft['text'], 0, 1000), ENT_QUOTES, 'UTF-8');
+            $what = "Текст:\n———\n{$preview}\n———";
+        }
+
+        $text = "📢 Подтверждение рассылки\n\n"
+            . "Платформа: {$platformLabel}\n"
+            . "Получателей: {$count} (активные)\n\n"
+            . $what;
+
+        $keyboard = ['inline_keyboard' => [
+            [['text' => "✅ Отправить ({$count})", 'callback_data' => 'admin_bc_go']],
+            [['text' => '◀️ Отмена', 'callback_data' => 'admin_bc']],
+        ]];
+
+        $this->editOrSend($chatId, $messageId, $text, $keyboard);
+    }
+
+    private function handleBroadcastGo(string $chatId, ?int $messageId): void
+    {
+        $draft = $this->pendingBroadcast[$chatId] ?? null;
+
+        if (!$draft) {
+            $this->editOrSend(
+                $chatId,
+                $messageId,
+                "⚠️ Черновик рассылки не найден (возможно, бот перезапускался). Начните заново.",
+                ['inline_keyboard' => [[['text' => '📢 К рассылке', 'callback_data' => 'admin_bc']]]]
+            );
+            return;
+        }
+
+        unset($this->pendingBroadcast[$chatId]);
+
+        $this->bus->dispatch(new BroadcastMessage(
+            platform: $draft['platform'],
+            mode: $draft['mode'],
+            text: $draft['text'],
+            adminChatId: $chatId,
+        ));
+
+        $this->logger->info('Broadcast dispatched', ['platform' => $draft['platform'], 'mode' => $draft['mode']]);
+
+        $this->editOrSend(
+            $chatId,
+            $messageId,
+            "🚀 Рассылка запущена! Отчёт о доставке придёт сюда, когда всё разойдётся.",
+            ['inline_keyboard' => [[['text' => '◀️ Главное меню', 'callback_data' => 'admin_home']]]]
+        );
+    }
+
+    // ─── Profile handlers ──────────────────────────────────────
+
+    private function handleAdminProfile(string $chatId, int $subscriptionId, ?int $messageId): void
+    {
+        $subscription = $this->subscriptionRepository->find($subscriptionId);
+        if (!$subscription) {
+            return;
+        }
+
+        $name = $subscription->getTelegramFirstName() ?: 'Без имени';
+        $notes = $subscription->getProfileNotes() ?: '—';
+        $birthday = $subscription->getBirthday()?->format('d.m') ?? '—';
+
+        $text = "👤 Профиль: {$name}\n\n"
+            . "🎂 День рождения: {$birthday}\n\n"
+            . "📝 Заметки (интересы, профессия, стиль — их видит AI):\n{$notes}";
+
+        $keyboard = ['inline_keyboard' => [
+            [['text' => '✏️ Заметки', 'callback_data' => 'admin_pnotes_' . $subscriptionId]],
+            [['text' => '🎂 День рождения', 'callback_data' => 'admin_pbday_' . $subscriptionId]],
+            [['text' => '◀️ Назад', 'callback_data' => 'admin_sub_' . $subscriptionId]],
+        ]];
+
+        $this->editOrSend($chatId, $messageId, $text, $keyboard);
+    }
+
+    private function handleB24Profile(string $chatId, int $subscriptionId, ?int $messageId): void
+    {
+        $subscription = $this->b24SubscriptionRepository->find($subscriptionId);
+        if (!$subscription) {
+            return;
+        }
+
+        $name = $subscription->getBitrix24UserName() ?: 'Без имени';
+        $notes = $subscription->getProfileNotes() ?: '—';
+        $birthday = $subscription->getBirthday()?->format('d.m') ?? '—';
+        $role = Role::tryFrom($subscription->getRole());
+        $roleLabel = $role ? $role->label() : $subscription->getRole();
+
+        $text = "👤 Профиль: {$name} (Б24)\n\n"
+            . "🎭 Роль: {$roleLabel}\n"
+            . "🎂 День рождения: {$birthday}\n\n"
+            . "📝 Заметки (интересы, профессия, стиль — их видит AI):\n{$notes}";
+
+        $keyboard = ['inline_keyboard' => [
+            [['text' => '✏️ Заметки', 'callback_data' => 'b24_pnotes_' . $subscriptionId]],
+            [['text' => '🎂 День рождения', 'callback_data' => 'b24_pbday_' . $subscriptionId]],
+            [['text' => '🎭 Роль', 'callback_data' => 'b24_prole_' . $subscriptionId]],
+            [['text' => '◀️ Назад', 'callback_data' => 'b24_sub_' . $subscriptionId]],
+        ]];
+
+        $this->editOrSend($chatId, $messageId, $text, $keyboard);
+    }
+
+    private function handleProfileNotesPrompt(string $chatId, int $subscriptionId, ?int $messageId, string $platform): void
+    {
+        $isB24 = $platform === 'bitrix24';
+        $this->pendingAction[$chatId] = ($isB24 ? 'b24_' : '') . "set_profile_notes_{$subscriptionId}";
+        $backData = ($isB24 ? 'b24_prof_' : 'admin_prof_') . $subscriptionId;
+
+        $this->editOrSend(
+            $chatId,
+            $messageId,
+            "📝 Введите заметки о человеке: интересы, профессия, что любит, стиль общения.\n"
+            . "AI будет опираться на эти факты.\n\nОтправьте «-», чтобы очистить.",
+            ['inline_keyboard' => [[['text' => '◀️ Отмена', 'callback_data' => $backData]]]]
+        );
+    }
+
+    private function handleBirthdayPrompt(string $chatId, int $subscriptionId, ?int $messageId, string $platform): void
+    {
+        $isB24 = $platform === 'bitrix24';
+        $this->pendingAction[$chatId] = ($isB24 ? 'b24_' : '') . "set_birthday_{$subscriptionId}";
+        $backData = ($isB24 ? 'b24_prof_' : 'admin_prof_') . $subscriptionId;
+
+        $this->editOrSend(
+            $chatId,
+            $messageId,
+            "🎂 Введите день рождения в формате ДД.ММ или ДД.ММ.ГГГГ.\nОтправьте «-», чтобы очистить.",
+            ['inline_keyboard' => [[['text' => '◀️ Отмена', 'callback_data' => $backData]]]]
+        );
+    }
+
+    private function editOrSend(string $chatId, ?int $messageId, string $text, ?array $keyboard = null): void
+    {
+        if ($messageId) {
+            $this->telegramService->editMessageText($chatId, $messageId, $text, $keyboard);
+        } else {
+            $this->telegramService->sendMessage($chatId, $text, $keyboard);
+        }
     }
 
     private function handleAdminList(string $chatId, int $page, ?int $messageId): void
@@ -649,47 +1030,22 @@ TEXT;
             return;
         }
 
-        $targetChatId = $subscription->getTelegramChatId();
-        $firstName = $subscription->getTelegramFirstName();
-        $role = $subscription->getRole();
-
-        $previousCompliments = $this->complimentHistoryRepository->findRecentTexts(
-            $subscription,
-            $subscription->getHistoryContextSize()
-        );
+        $backKeyboard = ['inline_keyboard' => [[['text' => '◀️ Назад', 'callback_data' => 'admin_sub_' . $subscriptionId]]]];
 
         try {
-            $compliment = $this->complimentGenerator->generateCompliment($firstName, $role, $previousCompliments);
+            $compliment = $this->complimentService->sendToTelegram($subscription);
 
-            $emoji = Role::tryFrom($role)?->emoji() ?? '💬';
-            $this->telegramService->sendMessage($targetChatId, "{$emoji} {$compliment}");
-
-            $subscription->setLastComplimentAt(new \DateTime());
-            $history = new ComplimentHistory();
-            $history->setSubscription($subscription);
-            $history->setComplimentText($compliment);
-            $this->entityManager->persist($history);
-            $this->entityManager->flush();
-
-            $name = $firstName ?: 'подписчику';
-            if ($messageId) {
-                $this->telegramService->editMessageText(
-                    $chatId,
-                    $messageId,
-                    "✅ Комплимент отправлен {$name}!\n\n{$emoji} {$compliment}",
-                    ['inline_keyboard' => [[['text' => '◀️ Назад', 'callback_data' => 'admin_sub_' . $subscriptionId]]]]
-                );
-            }
-        } catch (\Exception $e) {
+            $emoji = Role::tryFrom($subscription->getRole())?->emoji() ?? '💬';
+            $name = $subscription->getTelegramFirstName() ?: 'подписчику';
+            $this->editOrSend(
+                $chatId,
+                $messageId,
+                "✅ Комплимент отправлен {$name}!\n\n{$emoji} {$compliment}",
+                $backKeyboard
+            );
+        } catch (\Throwable $e) {
             $this->logger->error('Admin send compliment failed', ['error' => $e->getMessage()]);
-            if ($messageId) {
-                $this->telegramService->editMessageText(
-                    $chatId,
-                    $messageId,
-                    "❌ Ошибка отправки: " . $e->getMessage(),
-                    ['inline_keyboard' => [[['text' => '◀️ Назад', 'callback_data' => 'admin_sub_' . $subscriptionId]]]]
-                );
-            }
+            $this->editOrSend($chatId, $messageId, "❌ Ошибка отправки: " . $e->getMessage(), $backKeyboard);
         }
     }
 
@@ -813,6 +1169,66 @@ TEXT;
             $this->handleB24Delete($chatId, (int) $m[1], $messageId);
             return;
         }
+
+        if (preg_match('/^b24_prof_(\d+)$/', $data, $m)) {
+            $this->handleB24Profile($chatId, (int) $m[1], $messageId);
+            return;
+        }
+
+        if (preg_match('/^b24_pnotes_(\d+)$/', $data, $m)) {
+            $this->handleProfileNotesPrompt($chatId, (int) $m[1], $messageId, 'bitrix24');
+            return;
+        }
+
+        if (preg_match('/^b24_pbday_(\d+)$/', $data, $m)) {
+            $this->handleBirthdayPrompt($chatId, (int) $m[1], $messageId, 'bitrix24');
+            return;
+        }
+
+        if (preg_match('/^b24_prole_(\d+)$/', $data, $m)) {
+            $this->handleB24RolePrompt($chatId, (int) $m[1], $messageId);
+            return;
+        }
+
+        if (preg_match('/^b24_setrole_(\d+)_([a-z]+)$/', $data, $m)) {
+            $this->handleB24RoleSelect($chatId, (int) $m[1], $m[2], $messageId);
+            return;
+        }
+    }
+
+    private function handleB24RolePrompt(string $chatId, int $subscriptionId, ?int $messageId): void
+    {
+        $subscription = $this->b24SubscriptionRepository->find($subscriptionId);
+        if (!$subscription) {
+            return;
+        }
+
+        $buttons = [];
+        foreach (Role::cases() as $role) {
+            $label = $role->label();
+            if ($subscription->getRole() === $role->value) {
+                $label = '✓ ' . $label;
+            }
+            $buttons[] = [['text' => $label, 'callback_data' => "b24_setrole_{$subscriptionId}_{$role->value}"]];
+        }
+        $buttons[] = [['text' => '◀️ Назад', 'callback_data' => 'b24_prof_' . $subscriptionId]];
+
+        $name = $subscription->getBitrix24UserName() ?: 'Без имени';
+        $this->editOrSend($chatId, $messageId, "🎭 Роль для {$name}:", ['inline_keyboard' => $buttons]);
+    }
+
+    private function handleB24RoleSelect(string $chatId, int $subscriptionId, string $roleValue, ?int $messageId): void
+    {
+        $subscription = $this->b24SubscriptionRepository->find($subscriptionId);
+        $role = Role::tryFrom($roleValue);
+        if (!$subscription || !$role) {
+            return;
+        }
+
+        $subscription->setRole($role->value);
+        $this->entityManager->flush();
+
+        $this->handleB24Profile($chatId, $subscriptionId, $messageId);
     }
 
     private function handleB24List(string $chatId, int $page, ?int $messageId): void
@@ -917,57 +1333,22 @@ TEXT;
             return;
         }
 
-        $userName = $subscription->getBitrix24UserName();
-        $previousCompliments = $this->b24ComplimentHistoryRepository->findRecentTexts(
-            $subscription,
-            $subscription->getHistoryContextSize()
-        );
+        $backKeyboard = ['inline_keyboard' => [[['text' => '◀️ Назад', 'callback_data' => 'b24_sub_' . $subscriptionId]]]];
 
         try {
-            $compliment = $this->complimentGenerator->generateCompliment($userName, 'teammate', $previousCompliments);
+            $compliment = $this->complimentService->sendToBitrix24($subscription);
 
-            $result = $this->bitrix24Service->sendMessage(
-                $subscription->getBitrix24UserId(),
-                $compliment
+            $name = $subscription->getBitrix24UserName() ?: 'подписчику';
+            $emoji = Role::tryFrom($subscription->getRole())?->emoji() ?? '🤝';
+            $this->editOrSend(
+                $chatId,
+                $messageId,
+                "✅ Комплимент отправлен {$name} в Б24!\n\n{$emoji} {$compliment}",
+                $backKeyboard
             );
-
-            if ($result) {
-                $subscription->setLastComplimentAt(new \DateTime());
-                $history = new Bitrix24ComplimentHistory();
-                $history->setSubscription($subscription);
-                $history->setComplimentText($compliment);
-                $this->entityManager->persist($history);
-                $this->entityManager->flush();
-
-                $name = $userName ?: 'подписчику';
-                if ($messageId) {
-                    $this->telegramService->editMessageText(
-                        $chatId,
-                        $messageId,
-                        "✅ Комплимент отправлен {$name} в Б24!\n\n🤝 {$compliment}",
-                        ['inline_keyboard' => [[['text' => '◀️ Назад', 'callback_data' => 'b24_sub_' . $subscriptionId]]]]
-                    );
-                }
-            } else {
-                if ($messageId) {
-                    $this->telegramService->editMessageText(
-                        $chatId,
-                        $messageId,
-                        "❌ Не удалось отправить сообщение в Б24",
-                        ['inline_keyboard' => [[['text' => '◀️ Назад', 'callback_data' => 'b24_sub_' . $subscriptionId]]]]
-                    );
-                }
-            }
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             $this->logger->error('B24 send compliment failed', ['error' => $e->getMessage()]);
-            if ($messageId) {
-                $this->telegramService->editMessageText(
-                    $chatId,
-                    $messageId,
-                    "❌ Ошибка отправки: " . $e->getMessage(),
-                    ['inline_keyboard' => [[['text' => '◀️ Назад', 'callback_data' => 'b24_sub_' . $subscriptionId]]]]
-                );
-            }
+            $this->editOrSend($chatId, $messageId, "❌ Ошибка отправки: " . $e->getMessage(), $backKeyboard);
         }
     }
 

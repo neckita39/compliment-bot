@@ -1,19 +1,16 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\MessageHandler;
 
-use App\Entity\Bitrix24ComplimentHistory;
-use App\Entity\ComplimentHistory;
-use App\Enum\Role;
 use App\Message\SendScheduledCompliment;
-use App\Repository\Bitrix24ComplimentHistoryRepository;
 use App\Repository\Bitrix24SubscriptionRepository;
-use App\Repository\ComplimentHistoryRepository;
 use App\Repository\SubscriptionRepository;
+use App\Service\AdminNotifier;
 use App\Service\Bitrix24Service;
-use App\Service\ComplimentGeneratorInterface;
-use App\Service\TelegramService;
-use Doctrine\ORM\EntityManagerInterface;
+use App\Service\ComplimentService;
+use App\Service\ScheduleDecider;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 
@@ -22,13 +19,11 @@ class SendScheduledComplimentHandler
 {
     public function __construct(
         private SubscriptionRepository $subscriptionRepository,
-        private ComplimentHistoryRepository $complimentHistoryRepository,
         private Bitrix24SubscriptionRepository $b24SubscriptionRepository,
-        private Bitrix24ComplimentHistoryRepository $b24ComplimentHistoryRepository,
-        private TelegramService $telegramService,
         private Bitrix24Service $bitrix24Service,
-        private ComplimentGeneratorInterface $complimentGenerator,
-        private EntityManagerInterface $entityManager,
+        private ComplimentService $complimentService,
+        private ScheduleDecider $scheduleDecider,
+        private AdminNotifier $adminNotifier,
         private LoggerInterface $logger
     ) {
     }
@@ -36,112 +31,51 @@ class SendScheduledComplimentHandler
     public function __invoke(SendScheduledCompliment $message): void
     {
         $now = new \DateTime('now', new \DateTimeZone('Europe/Moscow'));
-        $currentTime = $now->format('H:i');
-        $isWeekend = in_array($now->format('N'), ['6', '7']); // Saturday = 6, Sunday = 7
+        $isWeekend = in_array($now->format('N'), ['6', '7'], true);
 
-        $this->logger->info('Checking scheduled compliments', [
-            'time' => $currentTime,
-            'is_weekend' => $isWeekend,
-        ]);
+        $errors = [];
+        $errors = array_merge($errors, $this->sendTelegramCompliments($now, $isWeekend));
+        $errors = array_merge($errors, $this->sendBitrix24Compliments($now, $isWeekend));
 
-        $this->sendTelegramCompliments($now, $currentTime, $isWeekend);
-        $this->sendBitrix24Compliments($now, $currentTime, $isWeekend);
+        if (!empty($errors)) {
+            $this->adminNotifier->notify(
+                "Плановая рассылка: ошибки (" . count($errors) . ")\n" . implode("\n", array_slice($errors, 0, 10)),
+                'scheduled_errors'
+            );
+        }
     }
 
-    private function sendTelegramCompliments(\DateTime $now, string $currentTime, bool $isWeekend): void
+    /**
+     * @return string[] описания ошибок
+     */
+    private function sendTelegramCompliments(\DateTime $now, bool $isWeekend): array
     {
-        $activeSubscriptions = $this->subscriptionRepository->findAllActive();
-
+        $errors = [];
         $successCount = 0;
-        $errorCount = 0;
 
-        foreach ($activeSubscriptions as $subscription) {
-            // Skip weekend sends for users who disabled weekends
-            if ($isWeekend && !$subscription->isWeekendEnabled()) {
+        foreach ($this->subscriptionRepository->findAllActive() as $subscription) {
+            $shouldSend = $this->scheduleDecider->shouldSend(
+                $now,
+                $isWeekend,
+                $subscription->getWeekdayTime(),
+                $subscription->getWeekendTime(),
+                $subscription->isWeekendEnabled(),
+                $subscription->getLastScheduledDate()
+            );
+
+            if (!$shouldSend) {
                 continue;
             }
 
-            // Determine which time to use based on day of week
-            $targetTime = $isWeekend
-                ? $subscription->getWeekendTime()
-                : $subscription->getWeekdayTime();
-
-            $targetTimeStr = $targetTime->format('H:i');
-
-            // Check if current time matches target time
-            if ($currentTime !== $targetTimeStr) {
-                continue;
-            }
-
-            // Send compliment
             try {
-                $firstName = $subscription->getTelegramFirstName();
-                $role = $subscription->getRole();
-                $previousCompliments = $this->complimentHistoryRepository->findRecentTexts($subscription, $subscription->getHistoryContextSize());
-                $compliment = $this->complimentGenerator->generateCompliment($firstName, $role, $previousCompliments);
-
-                $emoji = Role::from($role)->emoji();
-                $result = $this->telegramService->sendMessage(
-                    $subscription->getTelegramChatId(),
-                    "{$emoji} {$compliment}"
-                );
-
-                if ($result) {
-                    $subscription->setLastComplimentAt($now);
-
-                    $history = new ComplimentHistory();
-                    $history->setSubscription($subscription);
-                    $history->setComplimentText($compliment);
-                    $this->entityManager->persist($history);
-
-                    $successCount++;
-
-                    $this->logger->info('Compliment sent', [
-                        'platform' => 'telegram',
-                        'chat_id' => $subscription->getTelegramChatId(),
-                        'name' => $firstName,
-                    ]);
-                } else {
-                    $errorCount++;
-                    $this->logger->warning('Failed to send compliment', [
-                        'platform' => 'telegram',
-                        'chat_id' => $subscription->getTelegramChatId(),
-                    ]);
-                }
-            } catch (\Symfony\Component\HttpClient\Exception\ClientException $e) {
-                // AI API error - send error message to user
-                try {
-                    $response = $e->getResponse();
-                    $data = $response->toArray(false);
-                    $errorMsg = $data['error']['message'] ?? $data['message'] ?? json_encode($data);
-
-                    $this->telegramService->sendMessage(
-                        $subscription->getTelegramChatId(),
-                        "❌ Не удалось сгенерировать сообщение:\n\n{$errorMsg}"
-                    );
-                } catch (\Exception $ex) {
-                    $this->telegramService->sendMessage(
-                        $subscription->getTelegramChatId(),
-                        "❌ Ошибка API: " . $e->getMessage()
-                    );
-                }
-
-                $errorCount++;
-                $this->logger->error('AI API error', [
-                    'platform' => 'telegram',
-                    'chat_id' => $subscription->getTelegramChatId(),
-                    'error' => $e->getMessage(),
-                ]);
-            } catch (\Exception $e) {
-                $errorCount++;
-
-                // Send error to user
-                $this->telegramService->sendMessage(
-                    $subscription->getTelegramChatId(),
-                    "❌ Ошибка: " . $e->getMessage()
-                );
-
-                $this->logger->error('Error sending compliment', [
+                // ComplimentService сам делает flush после каждого подписчика —
+                // падение на N-м не откатит уже доставленные
+                $this->complimentService->sendToTelegram($subscription, scheduled: true);
+                $successCount++;
+            } catch (\Throwable $e) {
+                $name = $subscription->getTelegramFirstName() ?: ('chat ' . $subscription->getTelegramChatId());
+                $errors[] = "TG {$name}: " . $e->getMessage();
+                $this->logger->error('Error sending scheduled compliment', [
                     'platform' => 'telegram',
                     'chat_id' => $subscription->getTelegramChatId(),
                     'error' => $e->getMessage(),
@@ -149,103 +83,68 @@ class SendScheduledComplimentHandler
             }
         }
 
-        if ($successCount > 0 || $errorCount > 0) {
-            $this->entityManager->flush();
-
+        if ($successCount > 0 || !empty($errors)) {
             $this->logger->info('Telegram scheduled compliments completed', [
-                'platform' => 'telegram',
-                'time' => $currentTime,
-                'checked' => count($activeSubscriptions),
+                'time' => $now->format('H:i'),
                 'success' => $successCount,
-                'errors' => $errorCount,
+                'errors' => count($errors),
             ]);
         }
+
+        return $errors;
     }
 
-    private function sendBitrix24Compliments(\DateTime $now, string $currentTime, bool $isWeekend): void
+    /**
+     * @return string[] описания ошибок
+     */
+    private function sendBitrix24Compliments(\DateTime $now, bool $isWeekend): array
     {
         if (!$this->bitrix24Service->isConfigured()) {
-            return;
+            return [];
         }
 
-        $activeSubscriptions = $this->b24SubscriptionRepository->findAllActive();
-
+        $errors = [];
         $successCount = 0;
-        $errorCount = 0;
 
-        foreach ($activeSubscriptions as $subscription) {
-            if ($isWeekend && !$subscription->isWeekendEnabled()) {
-                continue;
-            }
+        foreach ($this->b24SubscriptionRepository->findAllActive() as $subscription) {
+            $shouldSend = $this->scheduleDecider->shouldSend(
+                $now,
+                $isWeekend,
+                $subscription->getWeekdayTime(),
+                $subscription->getWeekendTime(),
+                $subscription->isWeekendEnabled(),
+                $subscription->getLastScheduledDate()
+            );
 
-            $targetTime = $isWeekend
-                ? $subscription->getWeekendTime()
-                : $subscription->getWeekdayTime();
-
-            $targetTimeStr = $targetTime->format('H:i');
-
-            if ($currentTime !== $targetTimeStr) {
+            if (!$shouldSend) {
                 continue;
             }
 
             try {
-                $userName = $subscription->getBitrix24UserName();
-                $previousCompliments = $this->b24ComplimentHistoryRepository->findRecentTexts(
-                    $subscription,
-                    $subscription->getHistoryContextSize()
-                );
-                $compliment = $this->complimentGenerator->generateCompliment($userName, 'teammate', $previousCompliments);
-
-                $result = $this->bitrix24Service->sendMessage(
-                    $subscription->getBitrix24UserId(),
-                    $compliment
-                );
-
-                if ($result) {
-                    $subscription->setLastComplimentAt($now);
-
-                    $history = new Bitrix24ComplimentHistory();
-                    $history->setSubscription($subscription);
-                    $history->setComplimentText($compliment);
-                    $this->entityManager->persist($history);
-
-                    $successCount++;
-
-                    $this->logger->info('Compliment sent', [
-                        'platform' => 'bitrix24',
-                        'b24_user_id' => $subscription->getBitrix24UserId(),
-                        'name' => $userName,
-                    ]);
-                } else {
-                    $errorCount++;
-                    $this->logger->warning('Failed to send compliment', [
-                        'platform' => 'bitrix24',
-                        'b24_user_id' => $subscription->getBitrix24UserId(),
-                    ]);
-                }
-
-                // Rate limit: ~2 req/sec for Bitrix24
-                usleep(500000);
-            } catch (\Exception $e) {
-                $errorCount++;
-                $this->logger->error('Error sending B24 compliment', [
+                $this->complimentService->sendToBitrix24($subscription, scheduled: true);
+                $successCount++;
+            } catch (\Throwable $e) {
+                $name = $subscription->getBitrix24UserName() ?: ('id ' . $subscription->getBitrix24UserId());
+                $errors[] = "Б24 {$name}: " . $e->getMessage();
+                $this->logger->error('Error sending scheduled compliment', [
                     'platform' => 'bitrix24',
                     'b24_user_id' => $subscription->getBitrix24UserId(),
                     'error' => $e->getMessage(),
                 ]);
             }
+
+            // Rate limit: ~2 req/sec for Bitrix24
+            usleep(500000);
         }
 
-        if ($successCount > 0 || $errorCount > 0) {
-            $this->entityManager->flush();
-
+        if ($successCount > 0 || !empty($errors)) {
             $this->logger->info('Bitrix24 scheduled compliments completed', [
-                'platform' => 'bitrix24',
-                'time' => $currentTime,
-                'checked' => count($activeSubscriptions),
+                'time' => $now->format('H:i'),
                 'success' => $successCount,
-                'errors' => $errorCount,
+                'errors' => count($errors),
             ]);
         }
+
+        return $errors;
     }
 }

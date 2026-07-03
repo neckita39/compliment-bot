@@ -1,7 +1,7 @@
 # Compliment Bot — Гайд по проекту
 
 ## Обзор проекта
-Мультиплатформенная система автоматической отправки персонализированных AI-сообщений. Поддерживает Telegram и Битрикс24. Генерирует уникальные сообщения с учётом роли получателя и истории предыдущих сообщений (дедупликация).
+Мультиплатформенная система автоматической отправки персонализированных AI-сообщений. Поддерживает Telegram и Битрикс24. Генерирует уникальные сообщения с учётом роли получателя, его профиля (заметки, день рождения), контекста дня (праздники, дни недели) и истории предыдущих сообщений (дедупликация).
 
 ## Архитектура
 
@@ -10,91 +10,94 @@
 - **Entity/Bitrix24Subscription.php** — подписка пользователя Битрикс24
 - **Entity/ComplimentHistory.php** — история сообщений (Telegram)
 - **Entity/Bitrix24ComplimentHistory.php** — история сообщений (Битрикс24)
-- **Service/GigaChatService.php** — генерация сообщений через GigaChat (основной AI)
-- **Service/DeepSeekService.php** — генерация сообщений через DeepSeek (запасной AI)
-- **Service/ComplimentGeneratorInterface.php** — интерфейс генератора сообщений
-- **Service/TelegramService.php** — обёртка Telegram Bot API
+- **Dto/ComplimentContext.php** — контекст генерации: имя, роль, профиль, история, контекст дня, стиль
+- **Service/ComplimentGeneratorInterface.php** — интерфейс генератора (`generateCompliment(ComplimentContext)`)
+- **Service/ChainComplimentGenerator.php** — цепочка фоллбэков: GigaChat (2 попытки) → заготовки; никогда не бросает исключений
+- **Service/GigaChatService.php** — генерация через GigaChat (единственный AI)
+- **Service/FallbackComplimentProvider.php** — заготовленные сообщения по всем ролям
+- **Service/PromptBuilder.php** — system/user промпты: персоны ролей, анти-клише, факты профиля, контекст дня, дедуп
+- **Service/ComplimentService.php** — центральная точка «сгенерировать → отправить → история → вехи»; используется планировщиком, обеими админками и рассылкой
+- **Service/ScheduleDecider.php** — решение «слать/не слать»: идемпотентность + догоняющая отправка
+- **Service/DayContextProvider.php** — день недели, сезон, праздники РФ, день рождения
+- **Service/StylePicker.php** — «стиль дня»: с вероятностью ~20% особая форма (хайку, четверостишие…)
+- **Service/AdminNotifier.php** — алерты админу в Telegram (ADMIN_CHAT_ID), с троттлингом
+- **Service/TelegramService.php** — обёртка Telegram Bot API + все inline-клавиатуры
 - **Service/Bitrix24Service.php** — интеграция с Битрикс24 (webhook + bot API)
-- **Command/BotPollingCommand.php** — long polling обработчик обновлений
-- **Scheduler/ComplimentSchedule.php** — планировщик автоматической отправки
+- **Command/BotPollingCommand.php** — long polling обработчик обновлений + вся Telegram-админка
+- **Command/TriggerScheduleCommand.php** — минутный тик планировщика (диспатч в очередь)
+- **Message/BroadcastMessage.php + MessageHandler/BroadcastMessageHandler.php** — массовая рассылка
+- **MessageHandler/SendScheduledComplimentHandler.php** — плановая отправка
 - **Controller/AdminController.php** — веб-панель администратора
 
 ### Стек технологий
-- PHP 8.2+
-- Symfony 6.4 (Console, Scheduler, Messenger, Doctrine)
+- PHP 8.2 (прод-образ php:8.2-fpm-alpine — фичи PHP 8.3+ использовать нельзя)
+- Symfony 6.4 (Console, Messenger, Doctrine)
 - PostgreSQL 15
 - Docker & docker-compose
-- GigaChat API (основной AI-движок)
-- DeepSeek API (запасной, OpenAI-совместимый)
+- GigaChat API (единственный AI-движок; DeepSeek и Claude удалены)
 - Supervisor (управление процессами)
 
 ## Роли сообщений
-Четыре роли с разными промптами для AI:
+Четыре роли с разными персонами в PromptBuilder:
 - **Нейтральная** — тёплые, поддерживающие сообщения (универсальная)
 - **Жена** — романтические комплименты
 - **Сестра** — мотивационные сообщения для младшей сестры (детский контент)
-- **Коллега** — профессиональные мотивационные сообщения от лица тимлида (для Битрикс24)
+- **Тиммейт** — профессиональные мотивационные сообщения от лица тимлида
+Роль настраивается у обеих платформ (у Битрикс24-подписки — поле `role`, по умолчанию `teammate`).
 
 ## Функциональность бота
 
 ### Команды пользователя
 - `/start` — приветствие и главное меню с кнопками
 - `/admin` — Telegram-админка (только для админа)
-- Кнопки главного меню:
-  - "Подписаться" — подписка на ежедневные сообщения
-  - "Отписаться" — отмена подписки
-  - "Получить комплимент" — моментальное сообщение
-  - "Выбрать роль" — выбор роли (Нейтральная/Жена/Сестра)
-  - "Выходные: ВКЛ/ВЫКЛ" — переключение отправки по выходным
+- Кнопки главного меню: Подписаться / Отписаться / Получить комплимент / Выбрать роль / Выходные ВКЛ-ВЫКЛ / **Моя статистика** (сообщений получено, дней с ботом, стрик)
 
 ### Telegram-админка
-- Доступ через `/admin` или кнопку "Панель админа" в `/start`
-- Админ определяется по `ADMIN_USERNAME` (без учёта регистра)
-- Навигация через `editMessageText` (без засорения чата)
-- Управление Telegram-подписчиками:
-  - Список с пагинацией (5 на страницу)
-  - Карточка подписчика (статус, роль, расписание, последнее сообщение)
-  - Активация/деактивация, настройка времени отправки
-  - Просмотр истории сообщений, отправка моментального сообщения
-- Управление Битрикс24-подписчиками:
-  - Список с пагинацией, добавление/удаление
-  - Карточка с настройками времени и истории
-  - Отправка моментального сообщения через Битрикс24
+- Доступ через `/admin` или кнопку «Панель админа» в `/start`; админ определяется по `ADMIN_USERNAME` (без учёта регистра)
+- Навигация через `editMessageText`; списки с пагинацией по 5
+- Карточка подписчика: статус, роль, расписание, **профиль** (заметки для AI, день рождения; у Б24 ещё роль), история, моментальная отправка
+- **Массовая рассылка** («📢»): выбор платформы (TG/Б24) → режим («свой текст» — уходит как есть, в историю не пишется; «AI-комплимент каждому» — персональный, пишется в историю) → подтверждение с числом получателей → асинхронная отправка через очередь → отчёт о доставке админу
+- Ввод текста (время, заметки, ДР, текст рассылки) — через in-memory `$pendingAction`; черновик рассылки — `$pendingBroadcast` (теряются при рестарте процесса — это осознанно)
 
 ### Веб-админка
-- URL: http://localhost:8848/admin
-- Авторизация по паролю (ADMIN_PASSWORD из .env)
-- Просмотр статистики и всех подписок
-- Активация/деактивация/удаление подписок
-- Настройка роли, времени отправки, размера контекста истории
+- URL: http://localhost:8848/admin, авторизация по ADMIN_PASSWORD
+- Только Telegram-подписки: статистика, роль, время, контекст истории, **заметки профиля и день рождения**, моментальная отправка
 
 ### Расписание отправки
-- Планировщик запускается каждую минуту
-- Время настраивается индивидуально для каждого подписчика
-- Поддержка раздельного времени для будней и выходных
-- Возможность отключить отправку по выходным
+- `scheduler-trigger` (shell-цикл в supervisord) раз в ~минуту диспатчит `SendScheduledCompliment` в очередь `scheduler_compliments`
+- **Идемпотентность**: `last_scheduled_date` — не больше одной плановой отправки в день (ручные отправки её не блокируют)
+- **Догоняющая отправка**: правило «время наступило И сегодня ещё не слали» — если воркер лежал в целевую минуту, сообщение уйдёт после подъёма в тот же день
+- Flush после каждого подписчика; ретраи `scheduler_compliments` и `broadcast` отключены (осознанно)
 - Часовой пояс: Europe/Moscow
 
-### Дедупликация сообщений
-- Настраиваемый размер контекста (сколько предыдущих сообщений учитывать)
-- AI получает историю и генерирует уникальное сообщение
-- Предотвращает повторение фраз, структуры и ключевых слов
+### Устойчивость
+- Фоллбэк-цепочка: GigaChat (2 попытки) → заготовка по роли. Подписчик никогда не видит ошибку AI
+- Ошибки (AI, доставка) уходят админу через AdminNotifier (`ADMIN_CHAT_ID`), с троттлингом 10 минут по ключу
+- Зомби-фикс: при закрытом EntityManager polling-процесс завершается с ошибкой, Supervisor перезапускает его чистым
+
+### Персонализация и дедупликация
+- Профиль подписчика: `profile_notes` (свободные факты: интересы, профессия, стиль) + `birthday` — попадают в промпт
+- Контекст дня: день недели, сезон, праздники РФ, день рождения — «можешь ненавязчиво обыграть»
+- Стиль дня: с вероятностью `compliment_style_probability` (0.2) плановый комплимент приходит в особой форме
+- Вехи: к 10-му, 25-му и каждому 50-му сообщению добавляется поздравительная приписка
+- Дедупликация: AI получает последние N сообщений (`history_context_size`, дефолт 10)
 
 ## Переменные окружения
 ```
 TELEGRAM_BOT_TOKEN        — Токен бота от @BotFather
 GIGACHAT_CLIENT_ID        — Client ID GigaChat
 GIGACHAT_CLIENT_SECRET    — Client Secret GigaChat
-DEEPSEEK_API_KEY          — API-ключ DeepSeek (запасной AI)
 DATABASE_URL              — Строка подключения PostgreSQL
 ADMIN_PASSWORD            — Пароль веб-админки
 ADMIN_USERNAME            — Telegram username (без @) для доступа к Telegram-админке
+ADMIN_CHAT_ID             — Telegram chat id админа: алерты об ошибках и отчёты рассылок (пусто → только в лог)
 BITRIX24_PORTAL_URL       — URL портала Битрикс24
 BITRIX24_WEBHOOK_USER_ID  — ID пользователя вебхука Битрикс24
 BITRIX24_WEBHOOK_TOKEN    — Токен вебхука Битрикс24
 BITRIX24_BOT_ID           — ID бота Битрикс24 (для imbot.message.add)
 BITRIX24_BOT_CLIENT_ID    — Client ID бота Битрикс24 (для imbot.message.add)
 ```
+Параметры генерации (модель, температура, вероятность стиля) — в `parameters` файла `config/services.yaml`.
 
 ## Разработка
 
@@ -104,7 +107,7 @@ composer install
 php bin/console doctrine:migrations:migrate
 php bin/console app:bot:polling
 # В отдельном терминале:
-php bin/console messenger:consume scheduler_default
+php bin/console messenger:consume scheduler_compliments
 ```
 
 ### Docker
@@ -121,45 +124,43 @@ docker-compose exec app php bin/check-health.php
 ## Соглашения по коду
 - Строгая типизация (`declare(strict_types=1)`) во всех PHP-файлах
 - Соблюдение best practices Symfony
-- Грамотная обработка ошибок Telegram и AI API
-- Логирование ошибок с контекстом
-- Фоллбэк на заготовленные сообщения при недоступности AI
+- Миграции пишутся вручную (raw SQL под PostgreSQL)
+- Логирование ошибок с контекстом; ошибки — админу, не подписчикам
 
 ## Схема БД
 
 ### subscriptions (Telegram)
-- `telegram_chat_id` (индекс) — ID пользователя
-- `telegram_username`, `telegram_first_name` — инфо о пользователе
-- `is_active` (индекс) — статус подписки
-- `role` — роль для генерации сообщений
-- `weekday_time`, `weekend_time` — время отправки
-- `weekend_enabled` — включены ли выходные
-- `history_context_size` — размер контекста для дедупликации
-- `created_at`, `last_compliment_at` — временные метки
+- `telegram_chat_id` (индекс), `telegram_username`, `telegram_first_name`
+- `is_active` (индекс), `role`, `weekday_time`, `weekend_time`, `weekend_enabled`
+- `history_context_size` (дефолт 10)
+- `profile_notes` (TEXT) — факты о человеке для AI
+- `birthday` (DATE) — день рождения
+- `last_scheduled_date` (DATE) — идемпотентность плановой отправки
+- `created_at`, `last_compliment_at`
 
 ### bitrix24_subscriptions (Битрикс24)
-- `bitrix24_user_id` (индекс) — ID пользователя Б24
-- `bitrix24_user_name`, `portal_url` — инфо о пользователе
-- `is_active` (индекс), `weekday_time`, `weekend_time`
-- `weekend_enabled`, `history_context_size`
+- `bitrix24_user_id` (индекс), `bitrix24_user_name`, `portal_url`
+- `is_active` (индекс), `role` (дефолт `teammate`), `weekday_time`, `weekend_time`, `weekend_enabled`
+- `history_context_size` (дефолт 10), `profile_notes`, `birthday`, `last_scheduled_date`
 - `created_at`, `last_compliment_at`
 
 ### compliment_history / bitrix24_compliment_history
-- История отправленных сообщений для дедупликации
+- История отправленных сообщений для дедупликации, вех и стриков
 
 ## Деплой
-- Бот работает на удалённом сервере
+- Бот работает на машине 192.168.1.95 (`ssh user@192.168.1.95`)
+- **Авто-деплой**: push в `main` → GitHub Actions self-hosted runner → `git reset --hard origin/main` + `docker compose up -d --build` (см. `.github/workflows/deploy.yml`)
 - Миграции выполняются автоматически при старте контейнера (docker/php/entrypoint.sh)
-- Push кода + перезапуск контейнеров = деплой
 
 ## Supervisor-процессы
 1. `telegram-bot` — long polling бота (app:bot:polling)
-2. `messenger-consumer` — обработчик очереди сообщений
-3. `scheduler-worker` — планировщик отправки
-4. `cron` — системный cron
+2. `messenger-consumer` — очереди `async` и `broadcast` (рассылки)
+3. `scheduler-worker` — очередь `scheduler_compliments` (плановая отправка)
+4. `scheduler-trigger` — shell-цикл, минутный тик планировщика
 
 ## Заметки
 - Long polling вместо вебхуков (проще для разработки)
-- Планировщик использует Symfony Messenger для асинхронного выполнения
+- Symfony Scheduler не используется — расписание живёт на shell-цикле `scheduler-trigger`
 - Битрикс24 поддерживает два режима: webhook и bot API (imbot.message.add)
-- Фоллбэк-комплименты гарантируют работу бота даже без AI
+- Rate limit Битрикс24: ~2 запроса/сек (usleep в обработчиках)
+- Сообщения Telegram уходят с `parse_mode=HTML` — пользовательский текст в служебных экранах экранировать

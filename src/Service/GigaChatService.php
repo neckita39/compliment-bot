@@ -1,8 +1,10 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Service;
 
-use App\Enum\Role;
+use App\Dto\ComplimentContext;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
@@ -10,7 +12,6 @@ class GigaChatService implements ComplimentGeneratorInterface
 {
     private const OAUTH_URL = 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth';
     private const API_URL = 'https://gigachat.devices.sberbank.ru/api/v1/chat/completions';
-    private const MODEL = 'GigaChat';
 
     private ?string $accessToken = null;
     private ?int $tokenExpiresAt = null;
@@ -18,27 +19,30 @@ class GigaChatService implements ComplimentGeneratorInterface
     public function __construct(
         private HttpClientInterface $httpClient,
         private LoggerInterface $logger,
+        private PromptBuilder $promptBuilder,
         private string $clientId,
-        private string $clientSecret
+        private string $clientSecret,
+        private string $model = 'GigaChat',
+        private float $temperature = 0.9,
+        private int $maxTokens = 300
     ) {
     }
 
-    public function generateCompliment(?string $name = null, string $role = 'wife', array $previousCompliments = []): string
+    public function generateCompliment(ComplimentContext $context): string
     {
         if (empty($this->clientId) || $this->clientId === 'your_gigachat_client_id') {
-            throw new \RuntimeException('❌ GigaChat credentials не настроены. Укажите GIGACHAT_CLIENT_ID и GIGACHAT_CLIENT_SECRET в .env файле.');
+            throw new \RuntimeException('GigaChat credentials не настроены. Укажите GIGACHAT_CLIENT_ID и GIGACHAT_CLIENT_SECRET в .env файле.');
         }
 
-        // Get or refresh access token
         $this->logger->info('GigaChat: generating compliment', [
-            'name' => $name,
-            'role' => $role,
-            'previousCount' => count($previousCompliments),
+            'name' => $context->name,
+            'role' => $context->role->value,
+            'previousCount' => count($context->previousCompliments),
+            'hasProfile' => $context->profileNotes !== null,
+            'style' => $context->styleInstruction !== null,
         ]);
 
         $this->ensureValidToken();
-
-        $prompt = Role::from($role)->buildPrompt($name, $previousCompliments);
 
         try {
             $response = $this->httpClient->request('POST', self::API_URL, [
@@ -48,15 +52,19 @@ class GigaChatService implements ComplimentGeneratorInterface
                     'Authorization' => 'Bearer ' . $this->accessToken,
                 ],
                 'json' => [
-                    'model' => self::MODEL,
+                    'model' => $this->model,
                     'messages' => [
                         [
+                            'role' => 'system',
+                            'content' => $this->promptBuilder->buildSystemPrompt($context),
+                        ],
+                        [
                             'role' => 'user',
-                            'content' => $prompt,
+                            'content' => $this->promptBuilder->buildUserPrompt($context),
                         ],
                     ],
-                    'temperature' => 0.8,
-                    'max_tokens' => 200,
+                    'temperature' => $this->temperature,
+                    'max_tokens' => $this->maxTokens,
                 ],
                 'verify_peer' => false, // GigaChat uses self-signed cert
             ]);
@@ -101,7 +109,6 @@ class GigaChatService implements ComplimentGeneratorInterface
             return;
         }
 
-        // Get new token
         $this->refreshToken();
     }
 

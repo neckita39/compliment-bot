@@ -14,8 +14,21 @@ framework:
                 dsn: 'doctrine://default?queue_name=scheduler_compliments'
                 options:
                     auto_setup: true
+                # Ретраи не нужны: следующий минутный тик сам догонит
+                # неотправленное (см. ScheduleDecider), а повтор с задержкой
+                # только рискует дублями.
+                retry_strategy:
+                    max_retries: 0
+            broadcast:
+                dsn: 'doctrine://default?queue_name=broadcast'
+                options:
+                    auto_setup: true
+                # Без ретраев: повтор всей рассылки означал бы дубли
+                # уже доставленных сообщений.
+                retry_strategy:
+                    max_retries: 0
             failed: 'doctrine://default?queue_name=failed'
 
         routing:
             'App\Message\SendScheduledCompliment': scheduler_compliments
-            'Symfony\Component\Scheduler\RecurringMessage': scheduler_compliments
+            'App\Message\BroadcastMessage': broadcast
