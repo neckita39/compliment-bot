@@ -48,13 +48,21 @@ class BroadcastMessageHandler
 
         $report = "📢 Рассылка {$platformLabel} ({$modeLabel}) завершена: {$success}/{$total} доставлено.";
         if (!empty($errors)) {
-            $report .= "\n\n❌ Ошибки:\n" . implode("\n", array_slice($errors, 0, 10));
+            $errorLines = array_map([TelegramService::class, 'escape'], array_slice($errors, 0, 10));
+            $report .= "\n\n❌ Ошибки:\n" . implode("\n", $errorLines);
             if (count($errors) > 10) {
                 $report .= "\n… и ещё " . (count($errors) - 10);
             }
         }
 
-        $this->telegramService->sendMessage($message->adminChatId, $report);
+        // Лимит Telegram на длину сообщения — 4096 символов
+        $report = mb_substr($report, 0, 4000);
+
+        if (!$this->telegramService->sendMessage($message->adminChatId, $report)) {
+            $this->logger->error('Broadcast report delivery to admin failed', [
+                'admin_chat_id' => $message->adminChatId,
+            ]);
+        }
 
         $this->logger->info('Broadcast completed', [
             'platform' => $message->platform,

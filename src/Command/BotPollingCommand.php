@@ -32,8 +32,10 @@ class BotPollingCommand extends Command
 {
     private array $pendingAction = [];
 
-    /** @var array<string, array{platform: string, mode: string, text: ?string}> */
+    /** @var array<string, array{id: int, platform: string, mode: string, text: ?string}> */
     private array $pendingBroadcast = [];
+
+    private int $broadcastSeq = 0;
 
     public function __construct(
         private TelegramService $telegramService,
@@ -64,8 +66,24 @@ class BotPollingCommand extends Command
                 $updates = $this->telegramService->getUpdates($offset);
 
                 foreach ($updates as $update) {
-                    $this->processUpdate($update, $io);
-                    $offset = $update['update_id'] + 1;
+                    try {
+                        $this->processUpdate($update, $io);
+                    } catch (\Throwable $e) {
+                        $this->logger->error('Update processing error', [
+                            'update_id' => $update['update_id'] ?? null,
+                            'error' => $e->getMessage(),
+                        ]);
+                    } finally {
+                        // Сдвигаем offset независимо от результата —
+                        // «ядовитый» update не должен зациклить бота
+                        $offset = $update['update_id'] + 1;
+                    }
+
+                    if (!$this->entityManager->isOpen()) {
+                        $this->logger->critical('EntityManager closed, restarting process');
+                        $io->error('EntityManager closed, exiting for supervisor restart');
+                        return Command::FAILURE;
+                    }
                 }
 
                 // Small delay to avoid hammering the API
@@ -124,6 +142,12 @@ class BotPollingCommand extends Command
             $message['from']['first_name'] ?? 'Unknown',
             $text
         ));
+
+        // Команды имеют приоритет над ожиданием текстового ввода:
+        // «/admin» не должен сохраниться как заметки профиля
+        if (str_starts_with($text, '/')) {
+            unset($this->pendingAction[$chatId]);
+        }
 
         // Handle pending actions (text input from admin)
         if (isset($this->pendingAction[$chatId]) && $this->isAdmin($message['from'] ?? [])) {
@@ -188,7 +212,7 @@ class BotPollingCommand extends Command
 
     private function handleStartCommand(string $chatId, array $message): void
     {
-        $firstName = $message['from']['first_name'] ?? 'друг';
+        $firstName = TelegramService::escape($message['from']['first_name'] ?? 'друг');
 
         $welcomeText = <<<TEXT
 Привет, {$firstName}! 👋
@@ -239,6 +263,9 @@ TEXT;
             $subscription->setTelegramFirstName($user['first_name'] ?? null);
         } else {
             $subscription->setIsActive(true);
+            // Плановый отсчёт с завтрашнего дня, иначе catch-up пришлёт
+            // «плановый» комплимент сразу после реактивации
+            $subscription->setLastScheduledDate($this->todayMoscow());
         }
 
         $this->entityManager->persist($subscription);
@@ -543,9 +570,10 @@ TEXT;
         // Check if already exists
         $existing = $this->b24SubscriptionRepository->findByBitrix24UserId($userId);
         if ($existing) {
+            $existingName = TelegramService::escape($existing->getBitrix24UserName() ?? '');
             $this->telegramService->sendMessage(
                 $chatId,
-                "⚠️ Пользователь уже добавлен: {$existing->getBitrix24UserName()} ({$userId})",
+                "⚠️ Пользователь уже добавлен: {$existingName} ({$userId})",
                 ['inline_keyboard' => [[['text' => '◀️ Главное меню', 'callback_data' => 'admin_home']]]]
             );
             return;
@@ -564,8 +592,8 @@ TEXT;
         $this->entityManager->persist($subscription);
         $this->entityManager->flush();
 
-        $name = $subscription->getBitrix24UserName() ?: 'ID ' . $userId;
-        $portal = $subscription->getPortalUrl();
+        $name = TelegramService::escape($subscription->getBitrix24UserName() ?: 'ID ' . $userId);
+        $portal = TelegramService::escape($subscription->getPortalUrl() ?? '');
         $this->telegramService->sendMessage(
             $chatId,
             "✅ Добавлен: {$name} ({$userId}/{$portal})",
@@ -644,6 +672,7 @@ TEXT;
     private function handleAdminCallback(string $chatId, string $data, ?int $messageId): void
     {
         if ($data === 'admin_home') {
+            unset($this->pendingBroadcast[$chatId]);
             $this->handleAdminHome($chatId, $messageId);
             return;
         }
@@ -725,8 +754,8 @@ TEXT;
             return;
         }
 
-        if ($data === 'admin_bc_go') {
-            $this->handleBroadcastGo($chatId, $messageId);
+        if (preg_match('/^admin_bc_go_(\d+)$/', $data, $m)) {
+            $this->handleBroadcastGo($chatId, (int) $m[1], $messageId);
             return;
         }
     }
@@ -778,6 +807,7 @@ TEXT;
         }
 
         $this->pendingBroadcast[$chatId] = [
+            'id' => ++$this->broadcastSeq,
             'platform' => $platform === 'tg' ? BroadcastMessage::PLATFORM_TELEGRAM : BroadcastMessage::PLATFORM_BITRIX24,
             'mode' => BroadcastMessage::MODE_AI,
             'text' => null,
@@ -795,6 +825,7 @@ TEXT;
         }
 
         $this->pendingBroadcast[$chatId] = [
+            'id' => ++$this->broadcastSeq,
             'platform' => $platform,
             'mode' => BroadcastMessage::MODE_TEXT,
             'text' => $text,
@@ -830,22 +861,24 @@ TEXT;
             . $what;
 
         $keyboard = ['inline_keyboard' => [
-            [['text' => "✅ Отправить ({$count})", 'callback_data' => 'admin_bc_go']],
+            [['text' => "✅ Отправить ({$count})", 'callback_data' => 'admin_bc_go_' . $draft['id']]],
             [['text' => '◀️ Отмена', 'callback_data' => 'admin_bc']],
         ]];
 
         $this->editOrSend($chatId, $messageId, $text, $keyboard);
     }
 
-    private function handleBroadcastGo(string $chatId, ?int $messageId): void
+    private function handleBroadcastGo(string $chatId, int $draftId, ?int $messageId): void
     {
         $draft = $this->pendingBroadcast[$chatId] ?? null;
 
-        if (!$draft) {
+        // Сверяем id: кнопка «Отправить» на устаревшем сообщении-подтверждении
+        // не должна запускать другой (текущий) черновик
+        if (!$draft || $draft['id'] !== $draftId) {
             $this->editOrSend(
                 $chatId,
                 $messageId,
-                "⚠️ Черновик рассылки не найден (возможно, бот перезапускался). Начните заново.",
+                "⚠️ Этот черновик рассылки устарел (возможно, бот перезапускался или готовится другая рассылка). Начните заново.",
                 ['inline_keyboard' => [[['text' => '📢 К рассылке', 'callback_data' => 'admin_bc']]]]
             );
             return;
@@ -879,8 +912,8 @@ TEXT;
             return;
         }
 
-        $name = $subscription->getTelegramFirstName() ?: 'Без имени';
-        $notes = $subscription->getProfileNotes() ?: '—';
+        $name = TelegramService::escape($subscription->getTelegramFirstName() ?: 'Без имени');
+        $notes = TelegramService::escape($subscription->getProfileNotes() ?: '—');
         $birthday = $subscription->getBirthday()?->format('d.m') ?? '—';
 
         $text = "👤 Профиль: {$name}\n\n"
@@ -903,11 +936,11 @@ TEXT;
             return;
         }
 
-        $name = $subscription->getBitrix24UserName() ?: 'Без имени';
-        $notes = $subscription->getProfileNotes() ?: '—';
+        $name = TelegramService::escape($subscription->getBitrix24UserName() ?: 'Без имени');
+        $notes = TelegramService::escape($subscription->getProfileNotes() ?: '—');
         $birthday = $subscription->getBirthday()?->format('d.m') ?? '—';
         $role = Role::tryFrom($subscription->getRole());
-        $roleLabel = $role ? $role->label() : $subscription->getRole();
+        $roleLabel = $role ? $role->label() : TelegramService::escape($subscription->getRole());
 
         $text = "👤 Профиль: {$name} (Б24)\n\n"
             . "🎭 Роль: {$roleLabel}\n"
@@ -962,6 +995,11 @@ TEXT;
         }
     }
 
+    private function todayMoscow(): \DateTime
+    {
+        return new \DateTime('today', new \DateTimeZone('Europe/Moscow'));
+    }
+
     private function handleAdminList(string $chatId, int $page, ?int $messageId): void
     {
         $subscriptions = $this->subscriptionRepository->findBy([], ['id' => 'ASC']);
@@ -984,8 +1022,8 @@ TEXT;
             return;
         }
 
-        $name = $subscription->getTelegramFirstName() ?: 'Без имени';
-        $username = $subscription->getTelegramUsername() ? ' (@' . $subscription->getTelegramUsername() . ')' : '';
+        $name = TelegramService::escape($subscription->getTelegramFirstName() ?: 'Без имени');
+        $username = $subscription->getTelegramUsername() ? ' (@' . TelegramService::escape($subscription->getTelegramUsername()) . ')' : '';
         $status = $subscription->isActive() ? '✅ Активна' : '❌ Неактивна';
         $role = Role::tryFrom($subscription->getRole());
         $roleLabel = $role ? $role->label() : $subscription->getRole();
@@ -1018,6 +1056,9 @@ TEXT;
         }
 
         $subscription->setIsActive(!$subscription->isActive());
+        if ($subscription->isActive()) {
+            $subscription->setLastScheduledDate($this->todayMoscow());
+        }
         $this->entityManager->flush();
 
         $this->handleAdminSubscriberDetail($chatId, $subscriptionId, $messageId);
@@ -1033,10 +1074,10 @@ TEXT;
         $backKeyboard = ['inline_keyboard' => [[['text' => '◀️ Назад', 'callback_data' => 'admin_sub_' . $subscriptionId]]]];
 
         try {
-            $compliment = $this->complimentService->sendToTelegram($subscription);
+            $compliment = TelegramService::escape($this->complimentService->sendToTelegram($subscription));
 
             $emoji = Role::tryFrom($subscription->getRole())?->emoji() ?? '💬';
-            $name = $subscription->getTelegramFirstName() ?: 'подписчику';
+            $name = TelegramService::escape($subscription->getTelegramFirstName() ?: 'подписчику');
             $this->editOrSend(
                 $chatId,
                 $messageId,
@@ -1045,7 +1086,7 @@ TEXT;
             );
         } catch (\Throwable $e) {
             $this->logger->error('Admin send compliment failed', ['error' => $e->getMessage()]);
-            $this->editOrSend($chatId, $messageId, "❌ Ошибка отправки: " . $e->getMessage(), $backKeyboard);
+            $this->editOrSend($chatId, $messageId, "❌ Ошибка отправки: " . TelegramService::escape($e->getMessage()), $backKeyboard);
         }
     }
 
@@ -1059,7 +1100,7 @@ TEXT;
         $limit = 5;
         $total = $this->complimentHistoryRepository->countBySubscription($subscription);
         $entries = $this->complimentHistoryRepository->findPaginated($subscription, $offset, $limit);
-        $name = $subscription->getTelegramFirstName() ?: 'Без имени';
+        $name = TelegramService::escape($subscription->getTelegramFirstName() ?: 'Без имени');
 
         $text = "📜 История: {$name} ({$total} комплиментов)\n";
 
@@ -1072,6 +1113,7 @@ TEXT;
                 if (mb_strlen($entry->getComplimentText()) > 100) {
                     $snippet .= '...';
                 }
+                $snippet = TelegramService::escape($snippet);
                 $text .= "\n📅 {$date}\n{$snippet}\n";
             }
         }
@@ -1093,7 +1135,7 @@ TEXT;
             return;
         }
 
-        $name = $subscription->getTelegramFirstName() ?: 'Без имени';
+        $name = TelegramService::escape($subscription->getTelegramFirstName() ?: 'Без имени');
         $typeLabel = $type === 'weekday' ? 'будни' : 'выходные';
         $currentTime = $type === 'weekday'
             ? $subscription->getWeekdayTime()?->format('H:i')
@@ -1213,7 +1255,7 @@ TEXT;
         }
         $buttons[] = [['text' => '◀️ Назад', 'callback_data' => 'b24_prof_' . $subscriptionId]];
 
-        $name = $subscription->getBitrix24UserName() ?: 'Без имени';
+        $name = TelegramService::escape($subscription->getBitrix24UserName() ?: 'Без имени');
         $this->editOrSend($chatId, $messageId, "🎭 Роль для {$name}:", ['inline_keyboard' => $buttons]);
     }
 
@@ -1276,9 +1318,9 @@ TEXT;
             return;
         }
 
-        $name = $subscription->getBitrix24UserName() ?: 'Без имени';
+        $name = TelegramService::escape($subscription->getBitrix24UserName() ?: 'Без имени');
         $b24Id = $subscription->getBitrix24UserId();
-        $portal = $subscription->getPortalUrl();
+        $portal = TelegramService::escape($subscription->getPortalUrl() ?? '');
         $status = $subscription->isActive() ? '✅ Активна' : '❌ Неактивна';
         $weekdayTime = $subscription->getWeekdayTime()?->format('H:i') ?? '—';
         $weekendTime = $subscription->getWeekendTime()?->format('H:i') ?? '—';
@@ -1309,6 +1351,9 @@ TEXT;
         }
 
         $subscription->setIsActive(!$subscription->isActive());
+        if ($subscription->isActive()) {
+            $subscription->setLastScheduledDate($this->todayMoscow());
+        }
         $this->entityManager->flush();
 
         $this->handleB24SubscriberDetail($chatId, $subscriptionId, $messageId);
@@ -1336,9 +1381,9 @@ TEXT;
         $backKeyboard = ['inline_keyboard' => [[['text' => '◀️ Назад', 'callback_data' => 'b24_sub_' . $subscriptionId]]]];
 
         try {
-            $compliment = $this->complimentService->sendToBitrix24($subscription);
+            $compliment = TelegramService::escape($this->complimentService->sendToBitrix24($subscription));
 
-            $name = $subscription->getBitrix24UserName() ?: 'подписчику';
+            $name = TelegramService::escape($subscription->getBitrix24UserName() ?: 'подписчику');
             $emoji = Role::tryFrom($subscription->getRole())?->emoji() ?? '🤝';
             $this->editOrSend(
                 $chatId,
@@ -1348,7 +1393,7 @@ TEXT;
             );
         } catch (\Throwable $e) {
             $this->logger->error('B24 send compliment failed', ['error' => $e->getMessage()]);
-            $this->editOrSend($chatId, $messageId, "❌ Ошибка отправки: " . $e->getMessage(), $backKeyboard);
+            $this->editOrSend($chatId, $messageId, "❌ Ошибка отправки: " . TelegramService::escape($e->getMessage()), $backKeyboard);
         }
     }
 
@@ -1362,7 +1407,7 @@ TEXT;
         $limit = 5;
         $total = $this->b24ComplimentHistoryRepository->countBySubscription($subscription);
         $entries = $this->b24ComplimentHistoryRepository->findPaginated($subscription, $offset, $limit);
-        $name = $subscription->getBitrix24UserName() ?: 'Без имени';
+        $name = TelegramService::escape($subscription->getBitrix24UserName() ?: 'Без имени');
 
         $text = "📜 История: {$name} ({$total} комплиментов)\n";
 
@@ -1375,6 +1420,7 @@ TEXT;
                 if (mb_strlen($entry->getComplimentText()) > 100) {
                     $snippet .= '...';
                 }
+                $snippet = TelegramService::escape($snippet);
                 $text .= "\n📅 {$date}\n{$snippet}\n";
             }
         }
@@ -1396,7 +1442,7 @@ TEXT;
             return;
         }
 
-        $name = $subscription->getBitrix24UserName() ?: 'Без имени';
+        $name = TelegramService::escape($subscription->getBitrix24UserName() ?: 'Без имени');
         $typeLabel = $type === 'weekday' ? 'будни' : 'выходные';
         $currentTime = $type === 'weekday'
             ? $subscription->getWeekdayTime()?->format('H:i')

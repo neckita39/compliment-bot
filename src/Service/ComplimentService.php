@@ -59,7 +59,16 @@ class ComplimentService
             styleInstruction: $scheduled ? $this->stylePicker->pick() : null,
         ));
 
-        $message = $role->emoji() . ' ' . $compliment . $this->milestoneSuffix($ordinal);
+        $message = $role->emoji() . ' ' . TelegramService::escape($compliment) . $this->milestoneSuffix($ordinal);
+
+        $now = $this->now();
+
+        // Отмечаем попытку ДО доставки: максимум одна плановая попытка в день,
+        // иначе catch-up ретраил бы неудачную доставку (и генерацию) каждую минуту
+        if ($scheduled) {
+            $subscription->setLastScheduledDate(new \DateTime($now->format('Y-m-d')));
+            $this->entityManager->flush();
+        }
 
         if (!$this->telegramService->sendMessage($subscription->getTelegramChatId(), $message)) {
             throw new \RuntimeException(sprintf(
@@ -68,15 +77,12 @@ class ComplimentService
             ));
         }
 
-        $now = $this->now();
         $subscription->setLastComplimentAt($now);
-        if ($scheduled) {
-            $subscription->setLastScheduledDate(new \DateTime($now->format('Y-m-d')));
-        }
 
         $history = new ComplimentHistory();
         $history->setSubscription($subscription);
         $history->setComplimentText($compliment);
+        $history->setSentAt($now);
         $this->entityManager->persist($history);
         $this->entityManager->flush();
 
@@ -113,6 +119,14 @@ class ComplimentService
 
         $message = $compliment . $this->milestoneSuffix($ordinal);
 
+        $now = $this->now();
+
+        // См. sendToTelegram: одна плановая попытка в день
+        if ($scheduled) {
+            $subscription->setLastScheduledDate(new \DateTime($now->format('Y-m-d')));
+            $this->entityManager->flush();
+        }
+
         if (!$this->bitrix24Service->sendMessage($subscription->getBitrix24UserId(), $message)) {
             throw new \RuntimeException(sprintf(
                 'Не удалось отправить сообщение в Битрикс24 (user_id %d)',
@@ -120,15 +134,12 @@ class ComplimentService
             ));
         }
 
-        $now = $this->now();
         $subscription->setLastComplimentAt($now);
-        if ($scheduled) {
-            $subscription->setLastScheduledDate(new \DateTime($now->format('Y-m-d')));
-        }
 
         $history = new Bitrix24ComplimentHistory();
         $history->setSubscription($subscription);
         $history->setComplimentText($compliment);
+        $history->setSentAt($now);
         $this->entityManager->persist($history);
         $this->entityManager->flush();
 
@@ -154,14 +165,14 @@ class ComplimentService
             dayContext: $this->dayContextProvider->getContext(),
         ));
 
-        if (!$this->telegramService->sendMessage($chatId, $role->emoji() . ' ' . $compliment)) {
+        if (!$this->telegramService->sendMessage($chatId, $role->emoji() . ' ' . TelegramService::escape($compliment))) {
             throw new \RuntimeException('Не удалось отправить сообщение в Telegram');
         }
     }
 
     public function sendCustomTextToTelegram(Subscription $subscription, string $text): void
     {
-        if (!$this->telegramService->sendMessage($subscription->getTelegramChatId(), $text)) {
+        if (!$this->telegramService->sendMessage($subscription->getTelegramChatId(), TelegramService::escape($text))) {
             throw new \RuntimeException(sprintf(
                 'Не удалось отправить сообщение в Telegram (chat_id %s)',
                 $subscription->getTelegramChatId()

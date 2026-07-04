@@ -93,6 +93,10 @@ class AdminController extends AbstractController
         }
 
         $subscription->setIsActive(!$subscription->isActive());
+        if ($subscription->isActive()) {
+            // Плановый отсчёт с завтрашнего дня, чтобы catch-up не сработал сразу
+            $subscription->setLastScheduledDate(new \DateTime('today', new \DateTimeZone('Europe/Moscow')));
+        }
         $this->entityManager->flush();
 
         $status = $subscription->isActive() ? 'активирована' : 'деактивирована';

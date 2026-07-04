@@ -69,6 +69,9 @@ class Subscription
         $this->role = 'neutral';
         $this->historyContextSize = 10;
         $this->weekendEnabled = true;
+        // Плановый отсчёт с завтрашнего дня: без этого catch-up пришлёт
+        // «плановый» комплимент сразу после подписки, если время уже прошло
+        $this->lastScheduledDate = new \DateTime('today', new \DateTimeZone('Europe/Moscow'));
     }
 
     public function getId(): ?int

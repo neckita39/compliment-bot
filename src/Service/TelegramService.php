@@ -17,6 +17,15 @@ class TelegramService
     ) {
     }
 
+    /**
+     * Экранирование пользовательских/AI-данных для текстов, уходящих с parse_mode=HTML:
+     * сырой '<' или '&' иначе валит отправку ошибкой «can't parse entities».
+     */
+    public static function escape(string $text): string
+    {
+        return htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    }
+
     public function getUpdates(int $offset = 0, int $timeout = 30): array
     {
         try {

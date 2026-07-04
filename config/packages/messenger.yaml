@@ -20,7 +20,10 @@ framework:
                 retry_strategy:
                     max_retries: 0
             broadcast:
-                dsn: 'doctrine://default?queue_name=broadcast'
+                # redeliver_timeout сутки: стандартный час вернул бы сообщение
+                # в очередь после убийства воркера посреди рассылки — и вся
+                # рассылка ушла бы дублем
+                dsn: 'doctrine://default?queue_name=broadcast&redeliver_timeout=86400'
                 options:
                     auto_setup: true
                 # Без ретраев: повтор всей рассылки означал бы дубли

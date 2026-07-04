@@ -11,6 +11,7 @@ use App\Service\AdminNotifier;
 use App\Service\Bitrix24Service;
 use App\Service\ComplimentService;
 use App\Service\ScheduleDecider;
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 
@@ -24,6 +25,7 @@ class SendScheduledComplimentHandler
         private ComplimentService $complimentService,
         private ScheduleDecider $scheduleDecider,
         private AdminNotifier $adminNotifier,
+        private EntityManagerInterface $entityManager,
         private LoggerInterface $logger
     ) {
     }
@@ -73,6 +75,12 @@ class SendScheduledComplimentHandler
                 $this->complimentService->sendToTelegram($subscription, scheduled: true);
                 $successCount++;
             } catch (\Throwable $e) {
+                // Закрытый EntityManager внутри процесса не восстановить —
+                // прерываем прогон, следующий минутный тик догонит корректно
+                if (!$this->entityManager->isOpen()) {
+                    throw $e;
+                }
+
                 $name = $subscription->getTelegramFirstName() ?: ('chat ' . $subscription->getTelegramChatId());
                 $errors[] = "TG {$name}: " . $e->getMessage();
                 $this->logger->error('Error sending scheduled compliment', [
@@ -124,6 +132,10 @@ class SendScheduledComplimentHandler
                 $this->complimentService->sendToBitrix24($subscription, scheduled: true);
                 $successCount++;
             } catch (\Throwable $e) {
+                if (!$this->entityManager->isOpen()) {
+                    throw $e;
+                }
+
                 $name = $subscription->getBitrix24UserName() ?: ('id ' . $subscription->getBitrix24UserId());
                 $errors[] = "Б24 {$name}: " . $e->getMessage();
                 $this->logger->error('Error sending scheduled compliment', [

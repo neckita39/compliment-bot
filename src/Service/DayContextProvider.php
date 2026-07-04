@@ -70,8 +70,15 @@ class DayContextProvider
             $parts[] = "праздник — {$holiday}";
         }
 
-        if ($birthday && $birthday->format('m-d') === $now->format('m-d')) {
-            $parts[] = 'у человека сегодня ДЕНЬ РОЖДЕНИЯ — обязательно тепло поздравь!';
+        if ($birthday) {
+            $birthdayKey = $birthday->format('m-d');
+            // Рождённых 29 февраля в невисокосный год поздравляем 28-го
+            if ($birthdayKey === '02-29' && !checkdate(2, 29, (int) $now->format('Y'))) {
+                $birthdayKey = '02-28';
+            }
+            if ($birthdayKey === $now->format('m-d')) {
+                $parts[] = 'у человека сегодня ДЕНЬ РОЖДЕНИЯ — обязательно тепло поздравь!';
+            }
         }
 
         $context = implode('; ', $parts);

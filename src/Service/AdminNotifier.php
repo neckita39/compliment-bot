@@ -40,6 +40,12 @@ class AdminNotifier
             return;
         }
 
-        $this->telegramService->sendMessage($this->adminChatId, "🚨 {$message}");
+        // Сообщения об ошибках могут содержать '<'/'&' (HTML-тела ответов API) —
+        // экранируем и укладываемся в лимит Telegram
+        $text = '🚨 ' . mb_substr(TelegramService::escape($message), 0, 4000);
+
+        if (!$this->telegramService->sendMessage($this->adminChatId, $text)) {
+            $this->logger->error('Admin alert delivery failed', ['message' => $message]);
+        }
     }
 }

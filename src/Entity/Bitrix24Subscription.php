@@ -69,6 +69,8 @@ class Bitrix24Subscription
         $this->historyContextSize = 10;
         $this->weekendEnabled = false;
         $this->role = 'teammate';
+        // См. Subscription: плановый отсчёт с завтрашнего дня
+        $this->lastScheduledDate = new \DateTime('today', new \DateTimeZone('Europe/Moscow'));
     }
 
     public function getId(): ?int
