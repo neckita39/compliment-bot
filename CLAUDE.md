@@ -121,6 +121,15 @@ docker-compose up -d
 docker-compose exec app php bin/check-health.php
 ```
 
+### Предпросмотр генерации (без отправки)
+```bash
+docker compose exec app php bin/console app:compliment:preview --role=sister --name=Имя -c 3
+```
+Полезно для проверки промптов и цензора GigaChat.
+
+### Цензор GigaChat
+GigaChat на «чувствительные» темы возвращает дисклеймер вместо текста (напр. триггерился на «10-летней девочке» в промпте роли «Сестра»). `GigaChatService` распознаёт отказ (finish_reason=blacklist или маркеры дисклеймера) и бросает исключение — цепочка ретраит/подставляет заготовку, получателю дисклеймер не уходит. При правке промптов избегать акцента на возрасте детей.
+
 ## Соглашения по коду
 - Строгая типизация (`declare(strict_types=1)`) во всех PHP-файлах
 - Соблюдение best practices Symfony
