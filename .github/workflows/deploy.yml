@@ -19,3 +19,8 @@ jobs:
           cd ~/Desktop/compliment-bot
           export PATH="/usr/local/bin:$PATH"
           docker compose up -d --build
+          # Код монтируется volume'ом: при неизменённом образе контейнеры не
+          # пересоздаются, и долгоживущие PHP-процессы (поллинг, воркеры)
+          # продолжают крутить старый код, а entrypoint не прогоняет миграции.
+          # Принудительно пересоздаём app (миграции) и supervisor (процессы).
+          docker compose up -d --force-recreate --no-deps app supervisor
