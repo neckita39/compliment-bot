@@ -6,6 +6,7 @@ namespace App\Service;
 
 use App\Dto\ComplimentContext;
 use App\Enum\Role;
+use App\Repository\PromptTemplateRepository;
 
 class PromptBuilder
 {
@@ -20,17 +21,59 @@ class PromptBuilder
         'твои глаза — звёзды',
     ];
 
-    public function buildSystemPrompt(ComplimentContext $context): string
+    public function __construct(
+        private PromptTemplateRepository $promptTemplateRepository
+    ) {
+    }
+
+    /**
+     * Дефолтная персона роли. Оверрайд хранится в prompt_templates и правится
+     * из Telegram-админки; формулировки здесь нарочно обходят цензор GigaChat:
+     * акцент на возрасте детей («10-летняя девочка») или игривости в адрес жены
+     * приводит к дисклеймеру вместо комплимента.
+     */
+    public function defaultPersona(Role $role): string
     {
-        $persona = match ($context->role) {
+        return match ($role) {
             Role::Neutral => 'Ты пишешь короткое поддерживающее сообщение хорошему знакомому: тепло, уважительно, без романтики.',
-            Role::Wife => 'Ты — любящий муж, пишешь жене. Искренне, нежно, лично; можно легко и игриво.',
-            // Формулировка нарочно без акцента на возраст ребёнка:
-            // явное «10-летней девочке» триггерит цензор GigaChat,
-            // и вместо комплимента приходит дисклеймер
-            Role::Sister => 'Ты — старший брат, пишешь тёплое сообщение младшей сестре. Просто, весело и по-доброму; можно подбодрить в учёбе и увлечениях.',
+            Role::Wife => 'Ты — заботливый муж, пишешь жене тёплое сообщение: искренне, с любовью и восхищением, в спокойном семейном тоне.',
+            Role::Sister => 'Ты — старший брат, пишешь сестре доброе и весёлое сообщение: поддержи её увлечения и напомни, что веришь в неё.',
             Role::Teammate => 'Ты — дружелюбный тимлид, пишешь коллеге. Поддержка, признание вклада в команду, уместен лёгкий профессиональный юмор; без пафоса и панибратства.',
         };
+    }
+
+    /**
+     * Дефолтное задание роли (что именно написать) для user-промпта.
+     */
+    public function defaultTask(Role $role): string
+    {
+        return match ($role) {
+            Role::Neutral => 'одно тёплое, приятное сообщение',
+            Role::Wife => 'один красивый, искренний комплимент',
+            Role::Sister => 'одно подбадривающее сообщение',
+            Role::Teammate => 'одно мотивирующее напутствие',
+        };
+    }
+
+    /**
+     * Действующая персона роли: оверрайд из БД или дефолт.
+     */
+    public function effectivePersona(Role $role): string
+    {
+        return $this->promptTemplateRepository->findTexts($role)['persona'] ?? $this->defaultPersona($role);
+    }
+
+    /**
+     * Действующее задание роли: оверрайд из БД или дефолт.
+     */
+    public function effectiveTask(Role $role): string
+    {
+        return $this->promptTemplateRepository->findTexts($role)['task'] ?? $this->defaultTask($role);
+    }
+
+    public function buildSystemPrompt(ComplimentContext $context): string
+    {
+        $persona = $this->effectivePersona($context->role);
 
         $banned = '«' . implode('», «', self::BANNED_CLICHES) . '»';
 
@@ -47,12 +90,7 @@ class PromptBuilder
 
     public function buildUserPrompt(ComplimentContext $context): string
     {
-        $kind = match ($context->role) {
-            Role::Neutral => 'одно тёплое, приятное сообщение',
-            Role::Wife => 'один красивый, искренний комплимент',
-            Role::Sister => 'одно подбадривающее сообщение',
-            Role::Teammate => 'одно мотивирующее напутствие',
-        };
+        $kind = $this->effectiveTask($context->role);
 
         $prompt = "Напиши {$kind}.";
         if ($context->name) {

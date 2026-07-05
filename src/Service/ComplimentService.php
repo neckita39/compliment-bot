@@ -57,6 +57,7 @@ class ComplimentService
             profileNotes: $subscription->getProfileNotes(),
             dayContext: $this->dayContextProvider->getContext($subscription->getBirthday()),
             styleInstruction: $scheduled ? $this->stylePicker->pick() : null,
+            recipientLabel: $this->telegramRecipientLabel($subscription),
         ));
 
         $message = $role->emoji() . ' ' . TelegramService::escape($compliment) . $this->milestoneSuffix($ordinal);
@@ -115,6 +116,11 @@ class ComplimentService
             profileNotes: $subscription->getProfileNotes(),
             dayContext: $this->dayContextProvider->getContext($subscription->getBirthday()),
             styleInstruction: $scheduled ? $this->stylePicker->pick() : null,
+            recipientLabel: sprintf(
+                'Б24: %s (id %d)',
+                $subscription->getBitrix24UserName() ?: 'Без имени',
+                $subscription->getBitrix24UserId()
+            ),
         ));
 
         $message = $compliment . $this->milestoneSuffix($ordinal);
@@ -163,6 +169,7 @@ class ComplimentService
             name: $name,
             role: $role,
             dayContext: $this->dayContextProvider->getContext(),
+            recipientLabel: sprintf('Telegram (без подписки): %s (chat %s)', $name ?: 'Без имени', $chatId),
         ));
 
         if (!$this->telegramService->sendMessage($chatId, $role->emoji() . ' ' . TelegramService::escape($compliment))) {
@@ -236,6 +243,18 @@ class ComplimentService
         }
 
         return $streak;
+    }
+
+    private function telegramRecipientLabel(Subscription $subscription): string
+    {
+        $username = $subscription->getTelegramUsername();
+
+        return sprintf(
+            'Telegram: %s%s (chat %s)',
+            $subscription->getTelegramFirstName() ?: 'Без имени',
+            $username ? " @{$username}" : '',
+            $subscription->getTelegramChatId()
+        );
     }
 
     private function milestoneSuffix(int $ordinal): string

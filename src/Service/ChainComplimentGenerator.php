@@ -46,12 +46,20 @@ class ChainComplimentGenerator implements ComplimentGeneratorInterface
 
         $this->logger->error('All AI generation attempts failed, using fallback compliment', [
             'role' => $context->role->value,
+            'recipient' => $context->recipientLabel,
             'error' => $lastError?->getMessage(),
         ]);
 
+        $recipient = $context->recipientLabel ?? 'неизвестен';
+
+        // Троттлим по получателю, а не глобально: отказ цензора по одному
+        // подписчику не должен скрывать отказ по другому
         $this->adminNotifier->notify(
-            "GigaChat недоступен, ушла заготовка.\nОшибка: " . mb_substr($lastError?->getMessage() ?? 'unknown', 0, 500),
-            'gigachat_down'
+            "GigaChat недоступен, ушла заготовка.\n"
+            . "Получатель: {$recipient}\n"
+            . "Роль: {$context->role->label()}\n"
+            . 'Ошибка: ' . mb_substr($lastError?->getMessage() ?? 'unknown', 0, 500),
+            'gigachat_down:' . $recipient
         );
 
         return $this->fallbackProvider->getFallback($context->role);

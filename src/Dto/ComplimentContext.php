@@ -10,6 +10,8 @@ final class ComplimentContext
 {
     /**
      * @param string[] $previousCompliments
+     * @param ?string $recipientLabel человекочитаемая метка получателя для алертов
+     *                                админу (в генерацию не попадает)
      */
     public function __construct(
         public readonly ?string $name,
@@ -18,6 +20,7 @@ final class ComplimentContext
         public readonly ?string $profileNotes = null,
         public readonly ?string $dayContext = null,
         public readonly ?string $styleInstruction = null,
+        public readonly ?string $recipientLabel = null,
     ) {
     }
 }

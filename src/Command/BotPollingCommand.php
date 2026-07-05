@@ -4,16 +4,22 @@ declare(strict_types=1);
 
 namespace App\Command;
 
+use App\Dto\ComplimentContext;
 use App\Entity\Bitrix24Subscription;
+use App\Entity\PromptTemplate;
 use App\Entity\Subscription;
 use App\Enum\Role;
 use App\Message\BroadcastMessage;
 use App\Repository\Bitrix24ComplimentHistoryRepository;
 use App\Repository\Bitrix24SubscriptionRepository;
 use App\Repository\ComplimentHistoryRepository;
+use App\Repository\PromptTemplateRepository;
 use App\Repository\SubscriptionRepository;
 use App\Service\Bitrix24Service;
 use App\Service\ComplimentService;
+use App\Service\DayContextProvider;
+use App\Service\GigaChatService;
+use App\Service\PromptBuilder;
 use App\Service\TelegramService;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
@@ -45,6 +51,10 @@ class BotPollingCommand extends Command
         private Bitrix24SubscriptionRepository $b24SubscriptionRepository,
         private Bitrix24ComplimentHistoryRepository $b24ComplimentHistoryRepository,
         private Bitrix24Service $bitrix24Service,
+        private PromptTemplateRepository $promptTemplateRepository,
+        private PromptBuilder $promptBuilder,
+        private GigaChatService $gigaChatService,
+        private DayContextProvider $dayContextProvider,
         private EntityManagerInterface $entityManager,
         private MessageBusInterface $bus,
         private LoggerInterface $logger,
@@ -441,6 +451,15 @@ TEXT;
             return;
         }
 
+        // Prompt override input
+        if (preg_match('/^set_prompt_([a-z]+)_(persona|task)$/', $action, $m)) {
+            $role = Role::tryFrom($m[1]);
+            if ($role) {
+                $this->handlePromptInput($chatId, $role, $m[2], $text);
+            }
+            return;
+        }
+
         // Broadcast text input
         if (preg_match('/^bc_text_(tg|b24)$/', $action, $m)) {
             $platform = $m[1] === 'tg' ? BroadcastMessage::PLATFORM_TELEGRAM : BroadcastMessage::PLATFORM_BITRIX24;
@@ -737,6 +756,44 @@ TEXT;
             return;
         }
 
+        // ─── Prompts ───
+        if ($data === 'admin_prompts') {
+            $this->handlePromptsMenu($chatId, $messageId);
+            return;
+        }
+
+        if (preg_match('/^admin_pre_([a-z]+)_(persona|task)$/', $data, $m)) {
+            $role = Role::tryFrom($m[1]);
+            if ($role) {
+                $this->handlePromptEditPrompt($chatId, $role, $m[2], $messageId);
+            }
+            return;
+        }
+
+        if (preg_match('/^admin_prr_([a-z]+)$/', $data, $m)) {
+            $role = Role::tryFrom($m[1]);
+            if ($role) {
+                $this->handlePromptReset($chatId, $role, $messageId);
+            }
+            return;
+        }
+
+        if (preg_match('/^admin_prt_([a-z]+)$/', $data, $m)) {
+            $role = Role::tryFrom($m[1]);
+            if ($role) {
+                $this->handlePromptTest($chatId, $role, $messageId);
+            }
+            return;
+        }
+
+        if (preg_match('/^admin_pr_([a-z]+)$/', $data, $m)) {
+            $role = Role::tryFrom($m[1]);
+            if ($role) {
+                $this->handlePromptCard($chatId, $role, $messageId);
+            }
+            return;
+        }
+
         // ─── Broadcast ───
         if ($data === 'admin_bc') {
             unset($this->pendingBroadcast[$chatId]);
@@ -757,6 +814,149 @@ TEXT;
         if (preg_match('/^admin_bc_go_(\d+)$/', $data, $m)) {
             $this->handleBroadcastGo($chatId, (int) $m[1], $messageId);
             return;
+        }
+    }
+
+    // ─── Prompt handlers ───────────────────────────────────────
+
+    private function handlePromptsMenu(string $chatId, ?int $messageId): void
+    {
+        $buttons = [];
+        foreach (Role::cases() as $role) {
+            $texts = $this->promptTemplateRepository->findTexts($role);
+            $marker = ($texts['persona'] !== null || $texts['task'] !== null) ? ' ✏️' : '';
+            $buttons[] = [['text' => $role->label() . $marker, 'callback_data' => 'admin_pr_' . $role->value]];
+        }
+        $buttons[] = [['text' => '◀️ Главное меню', 'callback_data' => 'admin_home']];
+
+        $text = "🧠 Промпты ролей\n\n"
+            . "✏️ — промпт изменён (не дефолтный).\n"
+            . "Правки применяются сразу ко всем отправкам, деплой не нужен.";
+
+        $this->editOrSend($chatId, $messageId, $text, ['inline_keyboard' => $buttons]);
+    }
+
+    private function handlePromptCard(string $chatId, Role $role, ?int $messageId): void
+    {
+        $texts = $this->promptTemplateRepository->findTexts($role);
+        $personaMark = $texts['persona'] !== null ? '✏️ изменена' : 'по умолчанию';
+        $taskMark = $texts['task'] !== null ? '✏️ изменено' : 'по умолчанию';
+        $persona = TelegramService::escape($this->promptBuilder->effectivePersona($role));
+        $task = TelegramService::escape($this->promptBuilder->effectiveTask($role));
+
+        $text = "🧠 {$role->label()}\n\n"
+            . "Персона — {$personaMark}:\n{$persona}\n\n"
+            . "Задание — {$taskMark}:\n«Напиши {$task}.»";
+
+        $keyboard = ['inline_keyboard' => [
+            [
+                ['text' => '✏️ Персона', 'callback_data' => "admin_pre_{$role->value}_persona"],
+                ['text' => '✏️ Задание', 'callback_data' => "admin_pre_{$role->value}_task"],
+            ],
+            [['text' => '🧪 Тест генерации', 'callback_data' => 'admin_prt_' . $role->value]],
+            [['text' => '↩️ Сбросить к дефолту', 'callback_data' => 'admin_prr_' . $role->value]],
+            [['text' => '◀️ Назад', 'callback_data' => 'admin_prompts']],
+        ]];
+
+        $this->editOrSend($chatId, $messageId, $text, $keyboard);
+    }
+
+    private function handlePromptEditPrompt(string $chatId, Role $role, string $field, ?int $messageId): void
+    {
+        $this->pendingAction[$chatId] = "set_prompt_{$role->value}_{$field}";
+
+        if ($field === 'persona') {
+            $text = "✏️ Введите новую персону для роли {$role->label()}.\n"
+                . "Это system-промпт: кто пишет и в каком тоне.\n\n"
+                . 'Дефолт: ' . TelegramService::escape($this->promptBuilder->defaultPersona($role));
+        } else {
+            $text = "✏️ Введите новое задание для роли {$role->label()}.\n"
+                . "Это продолжение фразы «Напиши …» в user-промпте.\n\n"
+                . 'Дефолт: ' . TelegramService::escape($this->promptBuilder->defaultTask($role));
+        }
+        $text .= "\n\nОтправьте «-», чтобы вернуть дефолт.";
+
+        $this->editOrSend(
+            $chatId,
+            $messageId,
+            $text,
+            ['inline_keyboard' => [[['text' => '◀️ Отмена', 'callback_data' => 'admin_pr_' . $role->value]]]]
+        );
+    }
+
+    private function handlePromptInput(string $chatId, Role $role, string $field, string $text): void
+    {
+        $value = trim($text) === '-' ? null : trim($text);
+        if ($value === '') {
+            $this->telegramService->sendMessage($chatId, '❌ Пустой текст. Введите промпт или «-», чтобы вернуть дефолт.');
+            $this->pendingAction[$chatId] = "set_prompt_{$role->value}_{$field}";
+            return;
+        }
+
+        // Иначе карточка промпта не влезет в лимит сообщения Telegram (4096)
+        if ($value !== null && mb_strlen($value) > 1000) {
+            $this->telegramService->sendMessage($chatId, '❌ Слишком длинно (больше 1000 символов). Сократите текст.');
+            $this->pendingAction[$chatId] = "set_prompt_{$role->value}_{$field}";
+            return;
+        }
+
+        $template = $this->promptTemplateRepository->findOneByRole($role) ?? new PromptTemplate($role->value);
+
+        if ($field === 'persona') {
+            $template->setPersona($value);
+        } else {
+            $template->setTask($value);
+        }
+
+        // Строка без оверрайдов не нужна — эквивалентна дефолтам
+        if ($template->isEmpty()) {
+            if ($template->getId() !== null) {
+                $this->entityManager->remove($template);
+            }
+        } else {
+            $this->entityManager->persist($template);
+        }
+        $this->entityManager->flush();
+
+        $this->handlePromptCard($chatId, $role, null);
+    }
+
+    private function handlePromptReset(string $chatId, Role $role, ?int $messageId): void
+    {
+        $template = $this->promptTemplateRepository->findOneByRole($role);
+        if ($template) {
+            $this->entityManager->remove($template);
+            $this->entityManager->flush();
+        }
+
+        $this->handlePromptCard($chatId, $role, $messageId);
+    }
+
+    private function handlePromptTest(string $chatId, Role $role, ?int $messageId): void
+    {
+        $this->editOrSend($chatId, $messageId, "⏳ Генерирую тест для роли {$role->label()}…");
+
+        $backKeyboard = ['inline_keyboard' => [[['text' => '◀️ К промпту', 'callback_data' => 'admin_pr_' . $role->value]]]];
+
+        // Нарочно мимо фоллбэк-цепочки: админу нужен сырой ответ или отказ
+        // цензора GigaChat, а не тихая подстановка заготовки
+        try {
+            $compliment = $this->gigaChatService->generateCompliment(new ComplimentContext(
+                name: null,
+                role: $role,
+                dayContext: $this->dayContextProvider->getContext(),
+            ));
+            $this->telegramService->sendMessage(
+                $chatId,
+                "✅ GigaChat ответил:\n\n" . TelegramService::escape($compliment),
+                $backKeyboard
+            );
+        } catch (\Throwable $e) {
+            $this->telegramService->sendMessage(
+                $chatId,
+                "❌ Генерация не удалась:\n" . TelegramService::escape(mb_substr($e->getMessage(), 0, 900)),
+                $backKeyboard
+            );
         }
     }
 

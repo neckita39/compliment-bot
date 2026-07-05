@@ -284,6 +284,7 @@ class TelegramService
                 [['text' => "💼 Битрикс24 ({$b24Count})", 'callback_data' => 'b24_list']],
                 [['text' => '➕ Добавить Б24 подписчика', 'callback_data' => 'b24_add']],
                 [['text' => '📢 Массовая рассылка', 'callback_data' => 'admin_bc']],
+                [['text' => '🧠 Промпты', 'callback_data' => 'admin_prompts']],
             ],
         ];
     }
