@@ -10,6 +10,17 @@ use App\Repository\PromptTemplateRepository;
 
 class PromptBuilder
 {
+    /**
+     * Цензор GigaChat стохастически блокирует запросы (finish_reason=blacklist),
+     * если во входном промпте встречаются эмодзи — сильнее всего «сезонные»
+     * вроде 🌞, и вероятность растёт с их количеством. Поэтому весь
+     * динамический контент (имя, заметки, история, оверрайды промптов из БД)
+     * вставляется в промпт без эмодзи; на эмодзи в ответах модели это не влияет.
+     * Extended_Pictographic покрывает эмодзи-класс целиком, не задевая
+     * типографику (→, «», №); остальное — селекторы/связки/кейкапы/флаги.
+     */
+    private const EMOJI_PATTERN = '/[\p{Extended_Pictographic}\x{FE0F}\x{FE0E}\x{200D}\x{20E3}\x{E0020}-\x{E007F}\x{1F1E6}-\x{1F1FF}]/u';
+
     private const BANNED_CLICHES = [
         'ты освещаешь',
         'твоя улыбка озаряет',
@@ -56,19 +67,24 @@ class PromptBuilder
     }
 
     /**
-     * Действующая персона роли: оверрайд из БД или дефолт.
+     * Действующая персона роли: оверрайд из БД или дефолт. Оверрайд пишет
+     * админ как есть — эмодзи из него вычищаются здесь, на чтении.
      */
     public function effectivePersona(Role $role): string
     {
-        return $this->promptTemplateRepository->findTexts($role)['persona'] ?? $this->defaultPersona($role);
+        $persona = $this->promptTemplateRepository->findTexts($role)['persona'] ?? $this->defaultPersona($role);
+
+        return $this->stripEmoji($persona) ?: $this->defaultPersona($role);
     }
 
     /**
-     * Действующее задание роли: оверрайд из БД или дефолт.
+     * Действующее задание роли: оверрайд из БД или дефолт. Чистится как персона.
      */
     public function effectiveTask(Role $role): string
     {
-        return $this->promptTemplateRepository->findTexts($role)['task'] ?? $this->defaultTask($role);
+        $task = $this->promptTemplateRepository->findTexts($role)['task'] ?? $this->defaultTask($role);
+
+        return $this->stripEmoji($task) ?: $this->defaultTask($role);
     }
 
     public function buildSystemPrompt(ComplimentContext $context): string
@@ -93,13 +109,16 @@ class PromptBuilder
         $kind = $this->effectiveTask($context->role);
 
         $prompt = "Напиши {$kind}.";
-        if ($context->name) {
-            $prompt .= " Адресата зовут {$context->name}.";
+        $name = $context->name !== null ? $this->stripEmoji($context->name) : null;
+        if ($name) {
+            $prompt .= " Адресата зовут {$name}.";
         }
 
-        if ($context->profileNotes !== null && trim($context->profileNotes) !== '') {
-            $notes = trim($context->profileNotes);
-            $prompt .= "\n\nФакты о человеке:\n{$notes}";
+        if ($context->profileNotes !== null) {
+            $notes = $this->stripEmoji(trim($context->profileNotes));
+            if ($notes !== '') {
+                $prompt .= "\n\nФакты о человеке:\n{$notes}";
+            }
         }
 
         if ($context->dayContext) {
@@ -112,9 +131,22 @@ class PromptBuilder
             $prompt .= "\n\nОбъём: не более 2-3 предложений. Можно 1-2 эмодзи (не обязательно).";
         }
 
-        if (!empty($context->previousCompliments)) {
+        // Дисклеймеры цензора, осевшие в истории до появления детекции, и тексты,
+        // пустеющие после чистки эмодзи, в промпт не тащим
+        $previous = [];
+        foreach ($context->previousCompliments as $text) {
+            if (CensorRefusal::looksLike($text)) {
+                continue;
+            }
+            $clean = $this->stripEmoji($text);
+            if ($clean !== '') {
+                $previous[] = $clean;
+            }
+        }
+
+        if (!empty($previous)) {
             $list = '';
-            foreach (array_values($context->previousCompliments) as $i => $text) {
+            foreach ($previous as $i => $text) {
                 $list .= ($i + 1) . '. ' . $text . "\n";
             }
             $prompt .= <<<DEDUP
@@ -127,5 +159,13 @@ class PromptBuilder
         }
 
         return $prompt;
+    }
+
+    private function stripEmoji(string $text): string
+    {
+        $stripped = preg_replace(self::EMOJI_PATTERN, '', $text) ?? $text;
+        $collapsed = preg_replace('/[ \t]{2,}/', ' ', $stripped) ?? $stripped;
+
+        return trim($collapsed);
     }
 }

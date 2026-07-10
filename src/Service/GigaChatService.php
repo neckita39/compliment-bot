@@ -13,23 +13,6 @@ class GigaChatService implements ComplimentGeneratorInterface
     private const OAUTH_URL = 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth';
     private const API_URL = 'https://gigachat.devices.sberbank.ru/api/v1/chat/completions';
 
-    /**
-     * Маркеры отказа/дисклеймера цензора GigaChat: такой текст — не комплимент,
-     * его нельзя отправлять получателю (лечится ретраем или заготовкой).
-     */
-    private const REFUSAL_MARKERS = [
-        'языковая модель',
-        'языковые модели',
-        'нейросетевой модел',
-        'нейросетевая модель',
-        'не обладает собственным мнением',
-        'мнение своих разработчиков',
-        'обученной на открытых данных',
-        'основанные на открытых источниках',
-        'временно ограничен',
-        'благодарим за понимание',
-    ];
-
     private ?string $accessToken = null;
     private ?int $tokenExpiresAt = null;
 
@@ -95,7 +78,7 @@ class GigaChatService implements ComplimentGeneratorInterface
                 $compliment = trim($data['choices'][0]['message']['content']);
                 $finishReason = $data['choices'][0]['finish_reason'] ?? null;
 
-                if ($finishReason === 'blacklist' || $this->looksLikeRefusal($compliment)) {
+                if ($finishReason === 'blacklist' || CensorRefusal::looksLike($compliment)) {
                     $this->logger->warning('GigaChat: censor refusal instead of compliment', [
                         'finish_reason' => $finishReason,
                         'content' => mb_substr($compliment, 0, 200),
@@ -127,19 +110,6 @@ class GigaChatService implements ComplimentGeneratorInterface
             $this->logger->error('GigaChat: transport error', ['error' => $e->getMessage()]);
             throw new \RuntimeException('GigaChat API ошибка соединения: ' . $e->getMessage());
         }
-    }
-
-    private function looksLikeRefusal(string $text): bool
-    {
-        $lower = mb_strtolower($text);
-
-        foreach (self::REFUSAL_MARKERS as $marker) {
-            if (str_contains($lower, $marker)) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private function ensureValidToken(): void
