@@ -1,5 +1,2 @@
-controllers:
-    resource:
-        path: ../src/Controller/
-        namespace: App\Controller
-    type: attribute
+# HTTP-роутов у приложения нет: веб-админка удалена 2026-07-31,
+# всё администрирование — через Telegram-бота.

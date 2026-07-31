@@ -14,7 +14,7 @@
 - **Стиль дня** — иногда (~20%) комплимент приходит в особой форме: хайку, четверостишие, телеграмма…
 - **Статистика** — кнопка «Моя статистика» (сообщений, дней, стрик) и вехи (10-е, 25-е, каждое 50-е сообщение)
 - **Дедупликация** — AI учитывает предыдущие сообщения, чтобы не повторяться
-- **Две админки** — Telegram-бот и веб-панель
+- **Админка в Telegram** — управление подписчиками, рассылки и промпты прямо из бота
 - **Алерты админу** — ошибки AI и доставки приходят админу в Telegram (`ADMIN_CHAT_ID`), а не подписчикам
 - **Health Check** — встроенная диагностика системы
 
@@ -52,9 +52,9 @@ cp .env.example .env
 Заполнить в `.env`:
 ```env
 TELEGRAM_BOT_TOKEN=ваш_токен_бота
+DEEPSEEK_API_KEY=ваш_ключ_deepseek
 GIGACHAT_CLIENT_ID=ваш_client_id
 GIGACHAT_CLIENT_SECRET=ваш_client_secret
-ADMIN_PASSWORD=пароль_для_вебадминки
 ADMIN_USERNAME=ваш_telegram_username
 ADMIN_CHAT_ID=chat_id_админа_для_алертов
 ```
@@ -99,16 +99,6 @@ docker-compose exec app php bin/check-health.php
 - Отправка моментальных сообщений
 - Добавление Битрикс24-подписчиков
 
-### Веб-админка
-
-1. Открыть: http://localhost:8848/admin
-2. Ввести пароль из `.env` (`ADMIN_PASSWORD`)
-3. Возможности:
-   - Статистика подписок
-   - Настройка ролей, времени отправки, контекста дедупликации
-   - Активация/деактивация/удаление подписок
-   - Просмотр истории сообщений
-
 ## Структура проекта
 
 ```
@@ -120,15 +110,12 @@ docker-compose exec app php bin/check-health.php
 │   │   └── ...
 │   └── services.yaml                # Определения сервисов
 ├── docker/
-│   ├── nginx/                       # Конфиг Nginx
 │   ├── php/                         # Dockerfile PHP
 │   └── supervisor/                  # Конфиг Supervisor
 ├── migrations/                      # Миграции БД
 ├── src/
 │   ├── Command/
 │   │   └── BotPollingCommand.php          # Long polling обработчик
-│   ├── Controller/
-│   │   └── AdminController.php            # Веб-админка
 │   ├── Entity/
 │   │   ├── Subscription.php               # Telegram-подписка
 │   │   ├── Bitrix24Subscription.php       # Битрикс24-подписка

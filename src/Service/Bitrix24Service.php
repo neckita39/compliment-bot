@@ -77,6 +77,91 @@ class Bitrix24Service
         }
     }
 
+    /**
+     * Есть ли у пользователя сегодня отсутствие в календаре (отпуск и т.п.).
+     * Отпуском считаем только целодневное или многодневное событие: либо с
+     * ACCESSIBILITY=absent (так пишет «График отсутствий»), либо с названием,
+     * начинающимся с «отпуск»/«vacation». Часовое «нет на месте» (врач, встреча)
+     * день не гасит; отклонённые приглашения не считаются.
+     * Best-effort и fail-open: при любой ошибке API считаем, что человек
+     * на месте — лучше лишнее сообщение, чем молча замолчавший бот.
+     */
+    public function isAbsentToday(int $userId): bool
+    {
+        $today = (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Moscow')))->format('Y-m-d');
+
+        try {
+            $response = $this->httpClient->request('POST', $this->buildUrl('calendar.event.get'), [
+                'timeout' => 10,
+                'max_duration' => 20,
+                'body' => [
+                    'type' => 'user',
+                    'ownerId' => (string) $userId,
+                    'from' => $today,
+                    'to' => $today,
+                ],
+            ]);
+
+            $data = $response->toArray();
+
+            if (isset($data['error'])) {
+                $this->logger->warning('Bitrix24 isAbsentToday error, treating as present', [
+                    'error' => $data['error'],
+                    'error_description' => $data['error_description'] ?? '',
+                    'user_id' => $userId,
+                ]);
+                return false;
+            }
+
+            foreach (($data['result'] ?? []) as $event) {
+                if ($this->isVacationEvent($event)) {
+                    return true;
+                }
+            }
+
+            return false;
+        } catch (\Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface $e) {
+            // 4xx (нет scope calendar, битый вебхук) прилетает исключением до
+            // разбора тела — вытаскиваем его для диагностики
+            $this->logger->warning('Bitrix24 isAbsentToday HTTP error, treating as present', [
+                'error' => $e->getMessage(),
+                'body' => mb_substr($e->getResponse()->getContent(false), 0, 300),
+                'user_id' => $userId,
+            ]);
+            return false;
+        } catch (\Exception $e) {
+            $this->logger->warning('Bitrix24 isAbsentToday exception, treating as present', [
+                'error' => $e->getMessage(),
+                'user_id' => $userId,
+            ]);
+            return false;
+        }
+    }
+
+    private function isVacationEvent(array $event): bool
+    {
+        // Отклонённое приглашение — не отсутствие
+        if (($event['MEETING_STATUS'] ?? '') === 'N') {
+            return false;
+        }
+
+        // Только целодневные/многодневные события: часовое «нет на месте»
+        // не должно гасить сообщение на весь день
+        $isAllDay = ($event['DT_SKIP_TIME'] ?? '') === 'Y';
+        $spansDays = substr((string) ($event['DATE_FROM'] ?? ''), 0, 10) !== substr((string) ($event['DATE_TO'] ?? ''), 0, 10);
+        if (!$isAllDay && !$spansDays) {
+            return false;
+        }
+
+        if (($event['ACCESSIBILITY'] ?? '') === 'absent') {
+            return true;
+        }
+
+        $name = mb_strtolower(trim($event['NAME'] ?? ''));
+
+        return str_starts_with($name, 'отпуск') || str_starts_with($name, 'vacation');
+    }
+
     public function getUserInfo(int $userId): ?array
     {
         try {

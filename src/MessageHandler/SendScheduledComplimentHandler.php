@@ -129,6 +129,18 @@ class SendScheduledComplimentHandler
             }
 
             try {
+                // Человеку в отпуске мотивашки не шлём. День помечаем
+                // обработанным, иначе каждый минутный тик заново дергал бы
+                // календарь весь день
+                if ($this->bitrix24Service->isAbsentToday($subscription->getBitrix24UserId())) {
+                    $subscription->setLastScheduledDate(new \DateTime($now->format('Y-m-d')));
+                    $this->entityManager->flush();
+                    $this->logger->info('Skipping scheduled compliment: subscriber is absent (vacation)', [
+                        'b24_user_id' => $subscription->getBitrix24UserId(),
+                    ]);
+                    continue;
+                }
+
                 $this->complimentService->sendToBitrix24($subscription, scheduled: true);
                 $successCount++;
             } catch (\Throwable $e) {

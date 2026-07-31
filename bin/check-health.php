@@ -23,7 +23,6 @@ $requiredVars = [
     'DEEPSEEK_API_KEY' => 'DeepSeek API Key (основной AI)',
     'GIGACHAT_CLIENT_ID' => 'GigaChat Client ID',
     'GIGACHAT_CLIENT_SECRET' => 'GigaChat Client Secret',
-    'ADMIN_PASSWORD' => 'Админ-панель',
 ];
 
 foreach ($requiredVars as $var => $name) {

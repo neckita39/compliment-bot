@@ -8,7 +8,6 @@ parameters:
     deepseek_api_key: '%env(DEEPSEEK_API_KEY)%'
     gigachat_client_id: '%env(GIGACHAT_CLIENT_ID)%'
     gigachat_client_secret: '%env(GIGACHAT_CLIENT_SECRET)%'
-    admin_password: '%env(ADMIN_PASSWORD)%'
     admin_username: '%env(ADMIN_USERNAME)%'
     admin_chat_id: '%env(ADMIN_CHAT_ID)%'
     bitrix24_portal_url: '%env(BITRIX24_PORTAL_URL)%'
@@ -99,7 +98,3 @@ services:
             $webhookToken: '%bitrix24_webhook_token%'
             $botId: '%bitrix24_bot_id%'
             $botClientId: '%bitrix24_bot_client_id%'
-
-    App\Controller\AdminController:
-        arguments:
-            $adminPassword: '%admin_password%'

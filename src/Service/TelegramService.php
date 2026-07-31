@@ -217,12 +217,9 @@ class TelegramService
     /**
      * @param \App\Entity\Subscription[] $subscriptions
      */
-    public function getAdminListKeyboard(array $subscriptions, int $page = 0, int $perPage = 5): array
+    public function getAdminListKeyboard(array $subscriptions, int $page = 0, int $perPage = 10): array
     {
-        $total = count($subscriptions);
-        $pages = (int) ceil($total / $perPage);
-        $offset = $page * $perPage;
-        $slice = array_slice($subscriptions, $offset, $perPage);
+        $slice = array_slice($subscriptions, $page * $perPage, $perPage);
 
         $buttons = [];
         foreach ($slice as $sub) {
@@ -232,48 +229,72 @@ class TelegramService
             $buttons[] = [['text' => "{$status} {$name}{$username}", 'callback_data' => 'admin_sub_' . $sub->getId()]];
         }
 
-        if ($pages > 1) {
-            $nav = [];
-            if ($page > 0) {
-                $nav[] = ['text' => '<< Назад', 'callback_data' => 'admin_page_' . ($page - 1)];
-            }
-            if ($page < $pages - 1) {
-                $nav[] = ['text' => 'Вперёд >>', 'callback_data' => 'admin_page_' . ($page + 1)];
-            }
-            $buttons[] = $nav;
-        }
-
-        $buttons[] = [['text' => '◀️ Главное меню', 'callback_data' => 'admin_home']];
+        $this->appendPager($buttons, count($subscriptions), $page, $perPage, 'admin_page_');
+        $buttons[] = [['text' => '🏠 Меню админа', 'callback_data' => 'admin_home']];
 
         return ['inline_keyboard' => $buttons];
     }
 
     public function getAdminSubscriberKeyboard(int $id, bool $isActive): array
     {
-        $toggleText = $isActive ? '⏸ Деактивировать' : '▶️ Активировать';
+        $toggleText = $isActive ? '⏸ Пауза' : '▶️ Включить';
 
         return [
             'inline_keyboard' => [
-                [['text' => $toggleText, 'callback_data' => 'admin_toggle_' . $id]],
-                [['text' => '⏰ Время (будни)', 'callback_data' => 'admin_chwdt_' . $id]],
-                [['text' => '⏰ Время (выходные)', 'callback_data' => 'admin_chwet_' . $id]],
-                [['text' => '👤 Профиль', 'callback_data' => 'admin_prof_' . $id]],
-                [['text' => '📜 История', 'callback_data' => 'admin_hist_' . $id]],
-                [['text' => '💌 Отправить комплимент', 'callback_data' => 'admin_send_' . $id]],
-                [['text' => '◀️ Назад к списку', 'callback_data' => 'admin_list']],
+                [
+                    ['text' => '💌 Отправить сейчас', 'callback_data' => 'admin_send_' . $id],
+                    ['text' => $toggleText, 'callback_data' => 'admin_toggle_' . $id],
+                ],
+                [
+                    ['text' => '⏰ Будни', 'callback_data' => 'admin_chwdt_' . $id],
+                    ['text' => '⏰ Выходные', 'callback_data' => 'admin_chwet_' . $id],
+                ],
+                [
+                    ['text' => '👤 Профиль', 'callback_data' => 'admin_prof_' . $id],
+                    ['text' => '📜 История', 'callback_data' => 'admin_hist_' . $id],
+                ],
+                [
+                    ['text' => '◀️ К списку', 'callback_data' => 'admin_list'],
+                    ['text' => '🏠 Меню', 'callback_data' => 'admin_home'],
+                ],
             ],
         ];
     }
 
     public function getAdminHistoryKeyboard(int $id, int $offset, bool $hasMore): array
     {
-        $nav = [];
+        $buttons = [];
         if ($hasMore) {
-            $nav[] = ['text' => '📜 Ещё', 'callback_data' => "admin_hist_{$id}_{$offset}"];
+            $buttons[] = [['text' => '📜 Показать ещё', 'callback_data' => "admin_hist_{$id}_{$offset}"]];
         }
-        $nav[] = ['text' => '◀️ Назад', 'callback_data' => 'admin_sub_' . $id];
+        $buttons[] = [
+            ['text' => '◀️ К карточке', 'callback_data' => 'admin_sub_' . $id],
+            ['text' => '🏠 Меню', 'callback_data' => 'admin_home'],
+        ];
 
-        return ['inline_keyboard' => [$nav]];
+        return ['inline_keyboard' => $buttons];
+    }
+
+    /**
+     * Строка пейджера «⬅️ | Стр. X/Y | ➡️». Кнопка с номером — заглушка (noop):
+     * тап по ней просто гасит «часики» на кнопке.
+     */
+    private function appendPager(array &$buttons, int $total, int $page, int $perPage, string $callbackPrefix): void
+    {
+        $pages = (int) ceil($total / $perPage);
+        if ($pages <= 1) {
+            return;
+        }
+
+        $nav = [];
+        if ($page > 0) {
+            $nav[] = ['text' => '⬅️', 'callback_data' => $callbackPrefix . ($page - 1)];
+        }
+        $nav[] = ['text' => sprintf('Стр. %d/%d', $page + 1, $pages), 'callback_data' => 'noop'];
+        if ($page < $pages - 1) {
+            $nav[] = ['text' => '➡️', 'callback_data' => $callbackPrefix . ($page + 1)];
+        }
+        $buttons[] = $nav;
     }
 
     public function getAdminHomeKeyboard(int $tgCount, int $b24Count): array
@@ -292,63 +313,60 @@ class TelegramService
     /**
      * @param \App\Entity\Bitrix24Subscription[] $subscriptions
      */
-    public function getB24ListKeyboard(array $subscriptions, int $page = 0, int $perPage = 5): array
+    public function getB24ListKeyboard(array $subscriptions, int $page = 0, int $perPage = 10): array
     {
-        $total = count($subscriptions);
-        $pages = (int) ceil($total / $perPage);
-        $offset = $page * $perPage;
-        $slice = array_slice($subscriptions, $offset, $perPage);
-
         $buttons = [];
-        foreach ($slice as $sub) {
+        foreach (array_slice($subscriptions, $page * $perPage, $perPage) as $sub) {
             $status = $sub->isActive() ? '✅' : '❌';
             $name = $sub->getBitrix24UserName() ?: 'ID ' . $sub->getBitrix24UserId();
-            $buttons[] = [['text' => "{$status} {$name} ({$sub->getBitrix24UserId()})", 'callback_data' => 'b24_sub_' . $sub->getId()]];
+            $buttons[] = [['text' => "{$status} {$name}", 'callback_data' => 'b24_sub_' . $sub->getId()]];
         }
 
-        if ($pages > 1) {
-            $nav = [];
-            if ($page > 0) {
-                $nav[] = ['text' => '<< Назад', 'callback_data' => 'b24_page_' . ($page - 1)];
-            }
-            if ($page < $pages - 1) {
-                $nav[] = ['text' => 'Вперёд >>', 'callback_data' => 'b24_page_' . ($page + 1)];
-            }
-            $buttons[] = $nav;
-        }
-
-        $buttons[] = [['text' => '◀️ Главное меню', 'callback_data' => 'admin_home']];
+        $this->appendPager($buttons, count($subscriptions), $page, $perPage, 'b24_page_');
+        $buttons[] = [['text' => '🏠 Меню админа', 'callback_data' => 'admin_home']];
 
         return ['inline_keyboard' => $buttons];
     }
 
     public function getB24SubscriberKeyboard(int $id, bool $isActive): array
     {
-        $toggleText = $isActive ? '⏸ Деактивировать' : '▶️ Активировать';
+        $toggleText = $isActive ? '⏸ Пауза' : '▶️ Включить';
 
         return [
             'inline_keyboard' => [
-                [['text' => $toggleText, 'callback_data' => 'b24_toggle_' . $id]],
-                [['text' => '⏰ Время (будни)', 'callback_data' => 'b24_chwdt_' . $id]],
-                [['text' => '⏰ Время (выходные)', 'callback_data' => 'b24_chwet_' . $id]],
-                [['text' => '👤 Профиль', 'callback_data' => 'b24_prof_' . $id]],
-                [['text' => '📜 История', 'callback_data' => 'b24_hist_' . $id]],
-                [['text' => '💌 Отправить комплимент', 'callback_data' => 'b24_send_' . $id]],
-                [['text' => '🗑 Удалить', 'callback_data' => 'b24_delete_' . $id]],
-                [['text' => '◀️ Назад к списку', 'callback_data' => 'b24_list']],
+                [
+                    ['text' => '💌 Отправить сейчас', 'callback_data' => 'b24_send_' . $id],
+                    ['text' => $toggleText, 'callback_data' => 'b24_toggle_' . $id],
+                ],
+                [
+                    ['text' => '⏰ Будни', 'callback_data' => 'b24_chwdt_' . $id],
+                    ['text' => '⏰ Выходные', 'callback_data' => 'b24_chwet_' . $id],
+                ],
+                [
+                    ['text' => '👤 Профиль', 'callback_data' => 'b24_prof_' . $id],
+                    ['text' => '📜 История', 'callback_data' => 'b24_hist_' . $id],
+                ],
+                [['text' => '🗑 Удалить подписчика', 'callback_data' => 'b24_delete_' . $id]],
+                [
+                    ['text' => '◀️ К списку', 'callback_data' => 'b24_list'],
+                    ['text' => '🏠 Меню', 'callback_data' => 'admin_home'],
+                ],
             ],
         ];
     }
 
     public function getB24HistoryKeyboard(int $id, int $offset, bool $hasMore): array
     {
-        $nav = [];
+        $buttons = [];
         if ($hasMore) {
-            $nav[] = ['text' => '📜 Ещё', 'callback_data' => "b24_hist_{$id}_{$offset}"];
+            $buttons[] = [['text' => '📜 Показать ещё', 'callback_data' => "b24_hist_{$id}_{$offset}"]];
         }
-        $nav[] = ['text' => '◀️ Назад', 'callback_data' => 'b24_sub_' . $id];
+        $buttons[] = [
+            ['text' => '◀️ К карточке', 'callback_data' => 'b24_sub_' . $id],
+            ['text' => '🏠 Меню', 'callback_data' => 'admin_home'],
+        ];
 
-        return ['inline_keyboard' => [$nav]];
+        return ['inline_keyboard' => $buttons];
     }
 
     private function getApiUrl(string $method): string

@@ -40,17 +40,15 @@ DEEPSEEK_API_KEY=your_deepseek_api_key
 DATABASE_URL="postgresql://app:!ChangeMe!@db:5432/app?serverVersion=15&charset=utf8"
 MESSENGER_TRANSPORT_DSN=doctrine://default?auto_setup=0
 
-# Пароль админки
-ADMIN_PASSWORD=admin123
 
 # Окружение
 APP_ENV=dev
 ```
 
-## Доступ к админ-панели
+## Админка
 
-- URL: **http://localhost:8848/admin**
-- Пароль: значение из `ADMIN_PASSWORD` в .env
+Администрирование — через Telegram-бота: команда `/admin` (доступ по `ADMIN_USERNAME`).
+
 - Функции:
   - ⚙️ Настройка времени отправки для каждого подписчика
   - 📊 Просмотр статистики
@@ -127,7 +125,6 @@ docker-compose up -d
 
 - **db** - PostgreSQL 15 (порт 5432)
 - **app** - PHP 8.2-FPM с Symfony
-- **nginx** - Nginx веб-сервер (порт 8848)
 - **supervisor** - Управление фоновыми процессами
 
 ### Supervisor процессы
@@ -166,7 +163,7 @@ docker-compose up -d
    ```bash
    docker-compose exec app php bin/console messenger:stats
    ```
-3. Проверьте настройки времени в админке
+3. Проверьте настройки времени в Telegram-админке
 
 ### База данных не запускается
 
@@ -184,7 +181,6 @@ docker-compose up -d
 - **PHP**: 8.2-FPM-Alpine
 - **Symfony**: 6.4
 - **PostgreSQL**: 15-Alpine
-- **Nginx**: Alpine
 - **AI**: DeepSeek API (OpenAI-compatible)
 - **Часовой пояс**: Europe/Moscow
 

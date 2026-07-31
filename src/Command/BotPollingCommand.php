@@ -190,6 +190,12 @@ class BotPollingCommand extends Command
             $data
         ));
 
+        // Заглушка (номер страницы в пейджере): просто гасим «часики» на кнопке
+        if ($data === 'noop') {
+            $this->telegramService->answerCallbackQuery($callbackQueryId);
+            return;
+        }
+
         if (str_starts_with($data, 'admin_') || str_starts_with($data, 'b24_')) {
             if (!$this->isAdmin($callbackQuery['from'] ?? [])) {
                 $this->telegramService->answerCallbackQuery($callbackQueryId, 'Нет доступа');
@@ -1230,8 +1236,9 @@ TEXT;
     {
         $subscriptions = $this->subscriptionRepository->findBy([], ['id' => 'ASC']);
         $total = count($subscriptions);
+        $active = count(array_filter($subscriptions, fn ($s) => $s->isActive()));
 
-        $text = "📱 Telegram подписчики ({$total}):";
+        $text = "🔧 Админка › 📱 Telegram\n\nПодписчиков: {$total} (активных {$active})";
         $keyboard = $this->telegramService->getAdminListKeyboard($subscriptions, $page);
 
         if ($messageId) {
@@ -1503,8 +1510,9 @@ TEXT;
     {
         $subscriptions = $this->b24SubscriptionRepository->findBy([], ['id' => 'ASC']);
         $total = count($subscriptions);
+        $active = count(array_filter($subscriptions, fn ($s) => $s->isActive()));
 
-        $text = "💼 Битрикс24 подписчики ({$total}):";
+        $text = "🔧 Админка › 💼 Битрикс24\n\nПодписчиков: {$total} (активных {$active})";
         $keyboard = $this->telegramService->getB24ListKeyboard($subscriptions, $page);
 
         if ($messageId) {
