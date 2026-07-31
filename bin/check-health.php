@@ -20,6 +20,7 @@ echo "1️⃣  Проверка переменных окружения...\n";
 $requiredVars = [
     'DATABASE_URL' => 'База данных',
     'TELEGRAM_BOT_TOKEN' => 'Telegram Bot',
+    'DEEPSEEK_API_KEY' => 'DeepSeek API Key (основной AI)',
     'GIGACHAT_CLIENT_ID' => 'GigaChat Client ID',
     'GIGACHAT_CLIENT_SECRET' => 'GigaChat Client Secret',
     'ADMIN_PASSWORD' => 'Админ-панель',
@@ -91,8 +92,45 @@ try {
 }
 echo "\n";
 
-// 4. Проверка GigaChat API
-echo "4️⃣  Проверка GigaChat API...\n";
+// 4. Проверка DeepSeek API (основной движок)
+echo "4️⃣  Проверка DeepSeek API...\n";
+try {
+    $apiKey = $_ENV['DEEPSEEK_API_KEY'] ?? '';
+    if (empty($apiKey) || str_contains($apiKey, 'your_')) {
+        throw new Exception('DEEPSEEK_API_KEY не установлен');
+    }
+
+    $httpClient = HttpClient::create(['timeout' => 10, 'max_duration' => 20]);
+    $chatResponse = $httpClient->request('POST', 'https://api.deepseek.com/chat/completions', [
+        'headers' => [
+            'Content-Type' => 'application/json',
+            'Authorization' => 'Bearer ' . $apiKey,
+        ],
+        'json' => [
+            'model' => 'deepseek-chat',
+            'messages' => [
+                ['role' => 'user', 'content' => 'Скажи "тест пройден"'],
+            ],
+            'max_tokens' => 50,
+        ],
+    ]);
+
+    $chatData = $chatResponse->toArray();
+
+    if (isset($chatData['choices'][0]['message']['content'])) {
+        $response = trim($chatData['choices'][0]['message']['content']);
+        echo "   ✅ API работает (ответ: \"{$response}\")\n";
+    } else {
+        throw new Exception('Неожиданный формат ответа');
+    }
+} catch (Exception $e) {
+    echo "   ❌ Ошибка: {$e->getMessage()}\n";
+    $allOk = false;
+}
+echo "\n";
+
+// 5. Проверка GigaChat API (фоллбэк)
+echo "5️⃣  Проверка GigaChat API...\n";
 try {
     $clientId = $_ENV['GIGACHAT_CLIENT_ID'] ?? '';
     $clientSecret = $_ENV['GIGACHAT_CLIENT_SECRET'] ?? '';
@@ -160,8 +198,8 @@ try {
 }
 echo "\n";
 
-// 5. Проверка файловой системы
-echo "5️⃣  Проверка файловой системы...\n";
+// 6. Проверка файловой системы
+echo "6️⃣  Проверка файловой системы...\n";
 $paths = [
     'var/cache' => 'Кеш',
     'var/log' => 'Логи',

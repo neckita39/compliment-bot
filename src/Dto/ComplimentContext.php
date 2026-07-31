@@ -10,6 +10,10 @@ final class ComplimentContext
 {
     /**
      * @param string[] $previousCompliments
+     * @param ?string $currentDateTime текущие дата и время — справка для модели,
+     *                                 упоминать в тексте запрещено
+     * @param ?string $occasion особый повод (праздник, ДР) — можно обыгрывать
+     * @param ?string $dayFlavor редкий «колорит дня» (сезон, выходные)
      * @param ?string $recipientLabel человекочитаемая метка получателя для алертов
      *                                админу (в генерацию не попадает)
      */
@@ -18,7 +22,9 @@ final class ComplimentContext
         public readonly Role $role,
         public readonly array $previousCompliments = [],
         public readonly ?string $profileNotes = null,
-        public readonly ?string $dayContext = null,
+        public readonly ?string $currentDateTime = null,
+        public readonly ?string $occasion = null,
+        public readonly ?string $dayFlavor = null,
         public readonly ?string $styleInstruction = null,
         public readonly ?string $recipientLabel = null,
     ) {

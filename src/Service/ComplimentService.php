@@ -47,6 +47,7 @@ class ComplimentService
         $role = Role::tryFrom($subscription->getRole()) ?? Role::Neutral;
         $ordinal = $this->complimentHistoryRepository->countBySubscription($subscription) + 1;
 
+        $day = $this->dayContextProvider->getContext($subscription->getBirthday());
         $compliment = $this->complimentGenerator->generateCompliment(new ComplimentContext(
             name: $subscription->getTelegramFirstName(),
             role: $role,
@@ -55,7 +56,9 @@ class ComplimentService
                 $subscription->getHistoryContextSize()
             ),
             profileNotes: $subscription->getProfileNotes(),
-            dayContext: $this->dayContextProvider->getContext($subscription->getBirthday()),
+            currentDateTime: $day->now,
+            occasion: $day->occasion,
+            dayFlavor: $day->flavor,
             styleInstruction: $scheduled ? $this->stylePicker->pick() : null,
             recipientLabel: $this->telegramRecipientLabel($subscription),
         ));
@@ -106,6 +109,7 @@ class ComplimentService
         $role = Role::tryFrom($subscription->getRole()) ?? Role::Teammate;
         $ordinal = $this->b24ComplimentHistoryRepository->countBySubscription($subscription) + 1;
 
+        $day = $this->dayContextProvider->getContext($subscription->getBirthday());
         $compliment = $this->complimentGenerator->generateCompliment(new ComplimentContext(
             name: $subscription->getBitrix24UserName(),
             role: $role,
@@ -114,7 +118,9 @@ class ComplimentService
                 $subscription->getHistoryContextSize()
             ),
             profileNotes: $subscription->getProfileNotes(),
-            dayContext: $this->dayContextProvider->getContext($subscription->getBirthday()),
+            currentDateTime: $day->now,
+            occasion: $day->occasion,
+            dayFlavor: $day->flavor,
             styleInstruction: $scheduled ? $this->stylePicker->pick() : null,
             recipientLabel: sprintf(
                 'Б24: %s (id %d)',
@@ -165,10 +171,13 @@ class ComplimentService
      */
     public function sendAdhocToTelegram(string $chatId, ?string $name, Role $role): void
     {
+        $day = $this->dayContextProvider->getContext();
         $compliment = $this->complimentGenerator->generateCompliment(new ComplimentContext(
             name: $name,
             role: $role,
-            dayContext: $this->dayContextProvider->getContext(),
+            currentDateTime: $day->now,
+            occasion: $day->occasion,
+            dayFlavor: $day->flavor,
             recipientLabel: sprintf('Telegram (без подписки): %s (chat %s)', $name ?: 'Без имени', $chatId),
         ));
 

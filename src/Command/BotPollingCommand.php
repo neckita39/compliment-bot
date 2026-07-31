@@ -18,6 +18,7 @@ use App\Repository\SubscriptionRepository;
 use App\Service\Bitrix24Service;
 use App\Service\ComplimentService;
 use App\Service\DayContextProvider;
+use App\Service\DeepSeekService;
 use App\Service\GigaChatService;
 use App\Service\PromptBuilder;
 use App\Service\TelegramService;
@@ -53,6 +54,7 @@ class BotPollingCommand extends Command
         private Bitrix24Service $bitrix24Service,
         private PromptTemplateRepository $promptTemplateRepository,
         private PromptBuilder $promptBuilder,
+        private DeepSeekService $deepSeekService,
         private GigaChatService $gigaChatService,
         private DayContextProvider $dayContextProvider,
         private EntityManagerInterface $entityManager,
@@ -778,10 +780,10 @@ TEXT;
             return;
         }
 
-        if (preg_match('/^admin_prt_([a-z]+)$/', $data, $m)) {
+        if (preg_match('/^admin_prt_([a-z]+)(?:_(ds|gc))?$/', $data, $m)) {
             $role = Role::tryFrom($m[1]);
             if ($role) {
-                $this->handlePromptTest($chatId, $role, $messageId);
+                $this->handlePromptTest($chatId, $role, $messageId, $m[2] ?? null);
             }
             return;
         }
@@ -848,15 +850,29 @@ TEXT;
             . "Персона — {$personaMark}:\n{$persona}\n\n"
             . "Задание — {$taskMark}:\n«Напиши {$task}.»";
 
-        $keyboard = ['inline_keyboard' => [
+        // Промпт общий для обоих движков, а цензор — только у GigaChat,
+        // поэтому даём протестировать каждый настроенный движок отдельно
+        $testButtons = [];
+        if ($this->deepSeekService->isConfigured()) {
+            $testButtons[] = ['text' => '🧪 Тест DeepSeek', 'callback_data' => "admin_prt_{$role->value}_ds"];
+        }
+        if ($this->gigaChatService->isConfigured()) {
+            $testButtons[] = ['text' => '🧪 Тест GigaChat', 'callback_data' => "admin_prt_{$role->value}_gc"];
+        }
+
+        $rows = [
             [
                 ['text' => '✏️ Персона', 'callback_data' => "admin_pre_{$role->value}_persona"],
                 ['text' => '✏️ Задание', 'callback_data' => "admin_pre_{$role->value}_task"],
             ],
-            [['text' => '🧪 Тест генерации', 'callback_data' => 'admin_prt_' . $role->value]],
-            [['text' => '↩️ Сбросить к дефолту', 'callback_data' => 'admin_prr_' . $role->value]],
-            [['text' => '◀️ Назад', 'callback_data' => 'admin_prompts']],
-        ]];
+        ];
+        if ($testButtons !== []) {
+            $rows[] = $testButtons;
+        }
+        $rows[] = [['text' => '↩️ Сбросить к дефолту', 'callback_data' => 'admin_prr_' . $role->value]];
+        $rows[] = [['text' => '◀️ Назад', 'callback_data' => 'admin_prompts']];
+
+        $keyboard = ['inline_keyboard' => $rows];
 
         $this->editOrSend($chatId, $messageId, $text, $keyboard);
     }
@@ -932,23 +948,33 @@ TEXT;
         $this->handlePromptCard($chatId, $role, $messageId);
     }
 
-    private function handlePromptTest(string $chatId, Role $role, ?int $messageId): void
+    private function handlePromptTest(string $chatId, Role $role, ?int $messageId, ?string $engineCode = null): void
     {
-        $this->editOrSend($chatId, $messageId, "⏳ Генерирую тест для роли {$role->label()}…");
+        // Нарочно мимо фоллбэк-цепочки: админу нужен сырой ответ конкретного
+        // движка (или отказ цензора), а не тихая подстановка заготовки
+        $provider = match ($engineCode) {
+            'ds' => $this->deepSeekService,
+            'gc' => $this->gigaChatService,
+            default => $this->deepSeekService->isConfigured() ? $this->deepSeekService : $this->gigaChatService,
+        };
+        $engine = $provider instanceof DeepSeekService ? 'DeepSeek' : 'GigaChat';
+
+        $this->editOrSend($chatId, $messageId, "⏳ Генерирую тест ({$engine}) для роли {$role->label()}…");
 
         $backKeyboard = ['inline_keyboard' => [[['text' => '◀️ К промпту', 'callback_data' => 'admin_pr_' . $role->value]]]];
 
-        // Нарочно мимо фоллбэк-цепочки: админу нужен сырой ответ или отказ
-        // цензора GigaChat, а не тихая подстановка заготовки
         try {
-            $compliment = $this->gigaChatService->generateCompliment(new ComplimentContext(
+            $day = $this->dayContextProvider->getContext();
+            $compliment = $provider->generateCompliment(new ComplimentContext(
                 name: null,
                 role: $role,
-                dayContext: $this->dayContextProvider->getContext(),
+                currentDateTime: $day->now,
+                occasion: $day->occasion,
+                dayFlavor: $day->flavor,
             ));
             $this->telegramService->sendMessage(
                 $chatId,
-                "✅ GigaChat ответил:\n\n" . TelegramService::escape($compliment),
+                "✅ {$engine} ответил:\n\n" . TelegramService::escape($compliment),
                 $backKeyboard
             );
         } catch (\Throwable $e) {

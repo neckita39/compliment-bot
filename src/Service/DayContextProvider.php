@@ -4,9 +4,14 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Dto\DayContext;
+
 /**
- * Собирает контекст текущего дня (день недели, сезон, праздники, день рождения)
- * для ненавязчивого обыгрывания в сообщениях.
+ * Собирает контекст текущего дня: точные дату и время (справка для модели),
+ * особый повод (праздник, день рождения) и необязательный «колорит дня»
+ * (сезон, близость выходных). Колорит попадает в результат лишь с вероятностью
+ * $flavorProbability — иначе модель обыгрывает дату в каждом сообщении
+ * (на проде это давало 94% «датных» текстов).
  */
 class DayContextProvider
 {
@@ -37,33 +42,37 @@ class DayContextProvider
         5 => 'пятница', 6 => 'суббота', 7 => 'воскресенье',
     ];
 
-    public function getContext(?\DateTimeInterface $birthday = null, ?\DateTimeInterface $now = null): string
+    public function __construct(
+        private float $flavorProbability = 0.15
+    ) {
+    }
+
+    public function getContext(?\DateTimeInterface $birthday = null, ?\DateTimeInterface $now = null): DayContext
     {
         $now = $now ?? new \DateTimeImmutable('now', new \DateTimeZone(self::TIMEZONE));
 
         $dayOfWeek = (int) $now->format('N');
         $month = (int) $now->format('n');
 
-        $season = match (true) {
-            $month === 12, $month <= 2 => 'зима',
-            $month <= 5 => 'весна',
-            $month <= 8 => 'лето',
-            default => 'осень',
-        };
-
-        $parts = [sprintf(
-            'сегодня %s, %d %s, на дворе %s',
+        $nowLine = sprintf(
+            '%s, %d %s %d года, время %s',
             self::WEEKDAYS[$dayOfWeek],
             (int) $now->format('j'),
             self::MONTHS[$month],
-            $season
-        )];
+            (int) $now->format('Y'),
+            $now->format('H:i')
+        );
 
-        if ($dayOfWeek === 5) {
-            $parts[] = 'впереди выходные';
-        } elseif ($dayOfWeek === 1) {
-            $parts[] = 'начало новой недели';
-        }
+        return new DayContext(
+            now: $nowLine,
+            occasion: $this->occasion($birthday, $now),
+            flavor: $this->rollFlavor($dayOfWeek, $month),
+        );
+    }
+
+    private function occasion(?\DateTimeInterface $birthday, \DateTimeInterface $now): ?string
+    {
+        $parts = [];
 
         $holiday = self::HOLIDAYS[$now->format('m-d')] ?? null;
         if ($holiday) {
@@ -81,8 +90,29 @@ class DayContextProvider
             }
         }
 
-        $context = implode('; ', $parts);
+        return $parts === [] ? null : implode('; ', $parts);
+    }
 
-        return str_ends_with($context, '!') ? $context : $context . '.';
+    private function rollFlavor(int $dayOfWeek, int $month): ?string
+    {
+        if (mt_rand() / mt_getrandmax() >= $this->flavorProbability) {
+            return null;
+        }
+
+        $season = match (true) {
+            $month === 12, $month <= 2 => 'на дворе зима',
+            $month <= 5 => 'на дворе весна',
+            $month <= 8 => 'на дворе лето',
+            default => 'на дворе осень',
+        };
+
+        $parts = [$season];
+        if ($dayOfWeek === 5) {
+            $parts[] = 'впереди выходные';
+        } elseif ($dayOfWeek === 1) {
+            $parts[] = 'начало новой недели';
+        }
+
+        return implode('; ', $parts);
     }
 }

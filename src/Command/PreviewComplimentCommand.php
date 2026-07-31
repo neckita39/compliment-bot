@@ -49,11 +49,14 @@ class PreviewComplimentCommand extends Command
 
         $count = max(1, (int) $input->getOption('count'));
 
+        $day = $this->dayContextProvider->getContext();
         $context = new ComplimentContext(
             name: $input->getOption('name'),
             role: $role,
             profileNotes: $input->getOption('notes'),
-            dayContext: $this->dayContextProvider->getContext(),
+            currentDateTime: $day->now,
+            occasion: $day->occasion,
+            dayFlavor: $day->flavor,
         );
 
         for ($i = 1; $i <= $count; $i++) {

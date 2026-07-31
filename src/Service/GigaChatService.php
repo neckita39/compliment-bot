@@ -28,9 +28,17 @@ class GigaChatService implements ComplimentGeneratorInterface
     ) {
     }
 
+    public function isConfigured(): bool
+    {
+        return !empty($this->clientId)
+            && !empty($this->clientSecret)
+            && !str_starts_with($this->clientId, 'your_gigachat_')
+            && !str_starts_with($this->clientSecret, 'your_gigachat_');
+    }
+
     public function generateCompliment(ComplimentContext $context): string
     {
-        if (empty($this->clientId) || $this->clientId === 'your_gigachat_client_id') {
+        if (!$this->isConfigured()) {
             throw new \RuntimeException('GigaChat credentials не настроены. Укажите GIGACHAT_CLIENT_ID и GIGACHAT_CLIENT_SECRET в .env файле.');
         }
 
