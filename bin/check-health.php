@@ -51,7 +51,9 @@ try {
     }
 
     [, $user, $pass, $host, $port, $dbname] = $matches;
-    
+    // DATABASE_URL несёт query-параметры (?serverVersion=…) — в имя БД они не входят
+    $dbname = explode('?', $dbname)[0];
+
     $dsn = "pgsql:host={$host};port={$port};dbname={$dbname}";
     $pdo = new PDO($dsn, $user, $pass, [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
