@@ -16,7 +16,9 @@ parameters:
     bitrix24_bot_id: '%env(BITRIX24_BOT_ID)%'
     bitrix24_bot_client_id: '%env(BITRIX24_BOT_CLIENT_ID)%'
     # Параметры генерации (правятся без кода)
-    deepseek_model: 'deepseek-chat'
+    # Имя deepseek-chat отправлено в отставку 2026-07-24 (пока живёт алиасом) —
+    # используем явное имя преемника
+    deepseek_model: 'deepseek-v4-flash'
     # DeepSeek для креативных задач рекомендует температуру выше 1.0
     deepseek_temperature: 1.3
     deepseek_max_tokens: 300

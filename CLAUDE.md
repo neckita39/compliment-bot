@@ -14,7 +14,7 @@
 - **Dto/ComplimentContext.php** — контекст генерации: имя, роль, профиль, история, контекст дня, стиль
 - **Service/ComplimentGeneratorInterface.php** — интерфейс генератора (`generateCompliment(ComplimentContext)`)
 - **Service/ChainComplimentGenerator.php** — цепочка фоллбэков: DeepSeek (2 попытки) → GigaChat (2 попытки) → заготовки; ненастроенные провайдеры пропускаются молча; никогда не бросает исключений
-- **Service/DeepSeekService.php** — основной AI-движок (OpenAI-совместимый API, `deepseek-chat`)
+- **Service/DeepSeekService.php** — основной AI-движок (OpenAI-совместимый API, `deepseek-v4-flash`; имя `deepseek-chat` в отставке с 2026-07-24)
 - **Service/GigaChatService.php** — фоллбэк-движок (GigaChat)
 - **Service/FallbackComplimentProvider.php** — заготовленные сообщения по всем ролям
 - **Service/PromptBuilder.php** — system/user промпты: персоны ролей, анти-клише, факты профиля, контекст дня, дедуп; дефолты персон/заданий в коде, оверрайды — из таблицы `prompt_templates` (чтение через raw DBAL в обход identity map — долгоживущие воркеры видят правки сразу)

@@ -21,7 +21,7 @@ class DeepSeekService implements ComplimentGeneratorInterface
         private LoggerInterface $logger,
         private PromptBuilder $promptBuilder,
         private string $apiKey,
-        private string $model = 'deepseek-chat',
+        private string $model = 'deepseek-v4-flash',
         private float $temperature = 1.3,
         private int $maxTokens = 300
     ) {

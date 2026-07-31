@@ -108,7 +108,7 @@ try {
             'Authorization' => 'Bearer ' . $apiKey,
         ],
         'json' => [
-            'model' => 'deepseek-chat',
+            'model' => 'deepseek-v4-flash',
             'messages' => [
                 ['role' => 'user', 'content' => 'Скажи "тест пройден"'],
             ],
