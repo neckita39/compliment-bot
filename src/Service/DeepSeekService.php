@@ -58,6 +58,12 @@ class DeepSeekService implements ComplimentGeneratorInterface
                 ],
                 'json' => [
                     'model' => $this->model,
+                    // У v4 режим рассуждений включён по умолчанию, а reasoning
+                    // делит бюджет с ответом: на нашем промпте (персона + анти-клише
+                    // + профиль + 10 сообщений дедупа) он съедал все 300 токенов и
+                    // content приходил пустым. Плюс в режиме рассуждений
+                    // игнорируется temperature — то есть креативность 1.3 не работала
+                    'thinking' => ['type' => 'disabled'],
                     'messages' => [
                         [
                             'role' => 'system',
@@ -77,11 +83,20 @@ class DeepSeekService implements ComplimentGeneratorInterface
 
             if (isset($data['choices'][0]['message']['content'])) {
                 $compliment = trim($data['choices'][0]['message']['content']);
+                $finishReason = $data['choices'][0]['finish_reason'] ?? null;
+
                 if ($compliment === '') {
-                    throw new \RuntimeException('DeepSeek API вернул пустой ответ');
+                    // finish_reason здесь — вся диагностика: 'length' означает, что
+                    // ответ не поместился в max_tokens (см. режим рассуждений выше).
+                    // Без него алерт «пустой ответ» не говорит ничего
+                    $reasoningTokens = $data['usage']['completion_tokens_details']['reasoning_tokens'] ?? null;
+                    throw new \RuntimeException(sprintf(
+                        'DeepSeek API вернул пустой ответ (finish_reason: %s, токенов на рассуждения: %s)',
+                        $finishReason ?? '—',
+                        $reasoningTokens ?? '—'
+                    ));
                 }
 
-                $finishReason = $data['choices'][0]['finish_reason'] ?? null;
                 if ($finishReason === 'content_filter' || CensorRefusal::looksLike($compliment)) {
                     $this->logger->warning('DeepSeek: refusal instead of compliment', [
                         'finish_reason' => $finishReason,

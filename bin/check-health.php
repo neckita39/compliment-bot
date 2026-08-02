@@ -109,6 +109,9 @@ try {
         ],
         'json' => [
             'model' => 'deepseek-v4-flash',
+            // Как в DeepSeekService: иначе проверка ходит в другом режиме,
+            // чем боевая генерация, и остаётся зелёной при сломанной отправке
+            'thinking' => ['type' => 'disabled'],
             'messages' => [
                 ['role' => 'user', 'content' => 'Скажи "тест пройден"'],
             ],
