@@ -88,6 +88,20 @@ class PromptBuilder
         return $this->stripEmoji($task) ?: $this->defaultTask($role);
     }
 
+    /**
+     * Имя для обращения — только первое слово. У подписчиков Битрикс24 в карточке
+     * лежит полное имя (так его отдаёт im.user.get и так он опознаётся в админке),
+     * и модель регулярно писала «Алексей Харымов, смотрю на то, как ты...» —
+     * в дружеском сообщении от тимлида это звучит как вызов на ковёр.
+     */
+    private function firstName(string $name): string
+    {
+        $clean = trim($this->stripEmoji($name));
+        $parts = preg_split('/\s+/u', $clean, 2) ?: [];
+
+        return $parts[0] ?? '';
+    }
+
     /** Класть ли факты профиля в промпт этой генерации (см. profile_facts_probability) */
     private function useProfileFacts(): bool
     {
@@ -117,9 +131,11 @@ class PromptBuilder
         $kind = $this->effectiveTask($context->role);
 
         $prompt = "Напиши {$kind}.";
-        $name = $context->name !== null ? $this->stripEmoji($context->name) : null;
+        $name = $context->name !== null ? $this->firstName($context->name) : null;
         if ($name) {
-            $prompt .= " Адресата зовут {$name}.";
+            $prompt .= " Адресата зовут {$name}. Обращайся по-дружески, короткой формой имени"
+                . ' (Алексей — Лёша, Анна — Аня, Виктор — Витя), не полным именем и не по фамилии.'
+                . ' Если привычной короткой формы у имени нет — оставь как есть.';
         }
 
         // Факты даём не каждый раз: с ними в промпте модель цепляется за них
