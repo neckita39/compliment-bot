@@ -42,6 +42,9 @@ class BotPollingCommand extends Command
     /** @var array<string, array{id: int, platform: string, mode: string, text: ?string}> */
     private array $pendingBroadcast = [];
 
+    /** @var array<string, true> чатам из этого списка reply-клавиатура админа уже отправлена */
+    private array $adminKeyboardInstalled = [];
+
     private int $broadcastSeq = 0;
 
     public function __construct(
@@ -155,9 +158,9 @@ class BotPollingCommand extends Command
             $text
         ));
 
-        // Команды имеют приоритет над ожиданием текстового ввода:
-        // «/admin» не должен сохраниться как заметки профиля
-        if (str_starts_with($text, '/')) {
+        // Команды и кнопка админ-клавиатуры имеют приоритет над ожиданием
+        // текстового ввода: «/admin» не должен сохраниться как заметки профиля
+        if (str_starts_with($text, '/') || $text === TelegramService::ADMIN_BUTTON) {
             unset($this->pendingAction[$chatId]);
         }
 
@@ -169,11 +172,32 @@ class BotPollingCommand extends Command
 
         if ($text === '/start') {
             $this->handleStartCommand($chatId, $message);
-        } elseif ($text === '/admin') {
+        } elseif ($text === '/admin' || $text === TelegramService::ADMIN_BUTTON) {
             if ($this->isAdmin($message['from'] ?? [])) {
+                $this->ensureAdminKeyboard($chatId);
                 $this->handleAdminHome($chatId, null);
             }
         }
+    }
+
+    /**
+     * Закрепляет кнопку админки под полем ввода. Отдельным сообщением: у сообщения
+     * бывает либо inline-, либо reply-клавиатура, а панель и меню живут на inline.
+     * Флаг в памяти — чтобы не слать это на каждый вход в админку; после рестарта
+     * процесса клавиатура ставится заново одним сообщением (как и $pendingAction).
+     */
+    private function ensureAdminKeyboard(string $chatId): void
+    {
+        if (isset($this->adminKeyboardInstalled[$chatId])) {
+            return;
+        }
+
+        $this->adminKeyboardInstalled[$chatId] = true;
+        $this->telegramService->sendMessage(
+            $chatId,
+            'Кнопка админки — под полем ввода.',
+            $this->telegramService->getAdminReplyKeyboard()
+        );
     }
 
     private function handleCallbackQuery(array $callbackQuery, SymfonyStyle $io): void
@@ -256,6 +280,10 @@ TEXT;
             $welcomeText,
             $keyboard
         );
+
+        if ($this->isAdmin($message['from'] ?? [])) {
+            $this->ensureAdminKeyboard($chatId);
+        }
     }
 
     private function handleSubscribe(string $chatId, array $callbackQuery, string $callbackQueryId): void

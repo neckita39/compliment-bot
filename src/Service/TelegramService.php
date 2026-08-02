@@ -10,6 +10,9 @@ class TelegramService
 {
     private const API_URL = 'https://api.telegram.org/bot';
 
+    /** Текст кнопки постоянной клавиатуры админа; он же приходит как обычное сообщение */
+    public const ADMIN_BUTTON = '🔧 Админка';
+
     public function __construct(
         private HttpClientInterface $httpClient,
         private LoggerInterface $logger,
@@ -170,6 +173,21 @@ class TelegramService
             $this->logger->error('Telegram answerCallbackQuery exception', ['error' => $e->getMessage()]);
             return false;
         }
+    }
+
+    /**
+     * Постоянная клавиатура под полем ввода — вход в админку одной кнопкой,
+     * без набора /admin. Ставится только админу и живёт в чате, пока не убрать.
+     */
+    public function getAdminReplyKeyboard(): array
+    {
+        return [
+            'keyboard' => [
+                [['text' => self::ADMIN_BUTTON]],
+            ],
+            'resize_keyboard' => true,
+            'is_persistent' => true,
+        ];
     }
 
     public function getMainMenuKeyboard(?bool $weekendEnabled = null): array
