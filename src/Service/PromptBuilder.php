@@ -33,7 +33,8 @@ class PromptBuilder
     ];
 
     public function __construct(
-        private PromptTemplateRepository $promptTemplateRepository
+        private PromptTemplateRepository $promptTemplateRepository,
+        private float $profileFactsProbability = 0.5
     ) {
     }
 
@@ -87,6 +88,12 @@ class PromptBuilder
         return $this->stripEmoji($task) ?: $this->defaultTask($role);
     }
 
+    /** Класть ли факты профиля в промпт этой генерации (см. profile_facts_probability) */
+    private function useProfileFacts(): bool
+    {
+        return mt_rand() / mt_getrandmax() < $this->profileFactsProbability;
+    }
+
     public function buildSystemPrompt(ComplimentContext $context): string
     {
         $persona = $this->effectivePersona($context->role);
@@ -98,7 +105,8 @@ class PromptBuilder
 
             Правила:
             - Пиши живым, естественным языком, без пафоса и канцелярита.
-            - Если даны факты о человеке — обязательно опирайся на них: конкретика ценнее общих слов.
+            - Если даны факты о человеке — опирайся на ОДИН из них, а не перечисляй всё сразу: конкретика ценнее общих слов.
+            - Если фактов не дано — пиши тепло и по существу роли. Не выдумывай подробностей, событий и общих воспоминаний, которых не знаешь.
             - Запрещённые штампы (не используй их и близкие к ним обороты): {$banned}.
             - Не используй кавычки, префиксы и пояснения — в ответе только сам текст сообщения.
             PROMPT;
@@ -114,7 +122,11 @@ class PromptBuilder
             $prompt .= " Адресата зовут {$name}.";
         }
 
-        if ($context->profileNotes !== null) {
+        // Факты даём не каждый раз: с ними в промпте модель цепляется за них
+        // всегда, и человек получает бесконечное «как там твоё джиу-джитсу».
+        // Мягкая формулировка тут не работает — проверено на дате (94% сообщений
+        // «датные» при «можешь обыграть»), помогает только не класть их в промпт
+        if ($context->profileNotes !== null && $this->useProfileFacts()) {
             $notes = $this->stripEmoji(trim($context->profileNotes));
             if ($notes !== '') {
                 $prompt .= "\n\nФакты о человеке:\n{$notes}";

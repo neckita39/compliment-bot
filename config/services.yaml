@@ -33,6 +33,10 @@ parameters:
     # Вероятность «колорита дня» (сезон, выходные) в промпте: чаще нельзя —
     # модель обыгрывает дату почти в каждом сообщении
     day_flavor_probability: 0.15
+    # Вероятность, что факты профиля попадут в промпт. Всегда — и человек
+    # получает бесконечное «как там твоё джиу-джитсу»; половина сообщений
+    # без фактов держит разнообразие
+    profile_facts_probability: 0.5
     # Дефолты, если переменные не заданы в .env: оба AI-провайдера опциональны,
     # отсутствие переменной не должно ронять контейнер
     env(ADMIN_CHAT_ID): ''
@@ -88,6 +92,10 @@ services:
     App\Service\StylePicker:
         arguments:
             $probability: '%compliment_style_probability%'
+
+    App\Service\PromptBuilder:
+        arguments:
+            $profileFactsProbability: '%profile_facts_probability%'
 
     # Цепочка фоллбэков: DeepSeek → GigaChat → заготовленные сообщения
     App\Service\ComplimentGeneratorInterface: '@App\Service\ChainComplimentGenerator'
