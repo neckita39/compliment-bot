@@ -10,6 +10,7 @@ enum Role: string
     case Wife = 'wife';
     case Sister = 'sister';
     case Teammate = 'teammate';
+    case Drive = 'drive';
 
     public function label(): string
     {
@@ -18,6 +19,7 @@ enum Role: string
             self::Wife => '💝 Жена',
             self::Sister => '✨ Сестра',
             self::Teammate => '🤝 Тиммейт',
+            self::Drive => '🔥 Драйв',
         };
     }
 
@@ -28,6 +30,7 @@ enum Role: string
             self::Wife => '💝',
             self::Sister => '✨',
             self::Teammate => '🤝',
+            self::Drive => '🔥',
         };
     }
 }
