@@ -132,6 +132,11 @@ class PromptBuilder
     public function buildSystemPrompt(ComplimentContext $context): string
     {
         $persona = $this->effectivePersona($context->role);
+        if ($context->newYearTask !== null) {
+            $persona .= ' Сохрани тон роли и отношения с адресатом. Сегодня главное — новогоднее сообщение.'
+                . ' Говори о самом человеке. Не рассказывай, что ты якобы видел или делал.'
+                . ' Без призывов к работе, выдуманных трудностей и упоминаний алкоголя.';
+        }
 
         $banned = '«' . implode('», «', self::BANNED_CLICHES) . '»';
 
@@ -149,9 +154,8 @@ class PromptBuilder
 
     public function buildUserPrompt(ComplimentContext $context): string
     {
-        $kind = $this->effectiveTask($context->role);
-
-        $prompt = "Напиши {$kind}.";
+        $isNewYear = $context->newYearTask !== null;
+        $prompt = $context->newYearTask ?? 'Напиши ' . $this->effectiveTask($context->role) . '.';
         $name = $context->name !== null ? $this->firstName($context->name) : null;
         if ($name) {
             $prompt .= " Адресата зовут {$name}. Обращайся по-дружески, короткой формой имени"
@@ -173,7 +177,9 @@ class PromptBuilder
         // Дату даём только как справку: формулировка «можешь обыграть» приводила
         // к тому, что модель обыгрывала дату в 94% сообщений (анализ прода 2026-07),
         // а без явного запрета на время суток — «вечер/утро» в каждом сообщении
-        if ($context->currentDateTime) {
+        if ($isNewYear && $context->currentDateTime) {
+            $prompt .= "\n\nСейчас {$context->currentDateTime}. Учитывай время суток, не называй дату и время.";
+        } elseif ($context->currentDateTime) {
             $prompt .= "\n\nСейчас {$context->currentDateTime}. Это справка, чтобы ты не ошибся со временем года или суток."
                 . ' Само сообщение пиши вневременно: НЕ упоминай и не обыгрывай дату, число, день недели,'
                 . ' время суток (утро/день/вечер), сезон и погоду — если ниже не назван особый повод.';
@@ -187,12 +193,12 @@ class PromptBuilder
             $prompt .= "\nСегодня можно ненавязчиво обыграть (необязательно, и не начинай с этого сообщение): {$context->dayFlavor}.";
         }
 
-        if ($context->role === Role::Drive) {
+        if ($context->role === Role::Drive && !$isNewYear) {
             $angle = self::DRIVE_ANGLES[array_rand(self::DRIVE_ANGLES)];
             $prompt .= "\n\nЗаход сегодняшнего сообщения — {$angle}. Только он, не смешивай с остальными.";
         }
 
-        if ($context->styleInstruction) {
+        if ($context->styleInstruction && !$isNewYear) {
             $prompt .= "\n\nОсобая форма сегодняшнего сообщения: {$context->styleInstruction}";
         } else {
             $prompt .= "\n\nОбъём: не более 2-3 предложений. Можно 1-2 эмодзи (не обязательно).";
@@ -216,12 +222,15 @@ class PromptBuilder
             foreach ($previous as $i => $text) {
                 $list .= ($i + 1) . '. ' . $text . "\n";
             }
+            $dedup = $isNewYear
+                ? 'Сохрани новогоднее задание, но не повторяй прежние образы, комплименты и пожелания.'
+                : 'Новое сообщение должно отличаться от них темой, структурой и словами — найди свежий угол.';
             $prompt .= <<<DEDUP
 
 
                 Раньше ты уже отправлял эти сообщения:
                 {$list}
-                Новое сообщение должно отличаться от них темой, структурой и словами — найди свежий угол.
+                {$dedup}
                 DEDUP;
         }
 

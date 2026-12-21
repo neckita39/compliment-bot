@@ -14,6 +14,7 @@ final class ComplimentContext
      *                                 упоминать в тексте запрещено
      * @param ?string $occasion особый повод (праздник, ДР) — можно обыгрывать
      * @param ?string $dayFlavor редкий «колорит дня» (сезон, выходные)
+     * @param ?string $newYearTask обязательное новогоднее задание для всех ролей
      * @param ?string $recipientLabel человекочитаемая метка получателя для алертов
      *                                админу (в генерацию не попадает)
      */
@@ -27,6 +28,7 @@ final class ComplimentContext
         public readonly ?string $dayFlavor = null,
         public readonly ?string $styleInstruction = null,
         public readonly ?string $recipientLabel = null,
+        public readonly ?string $newYearTask = null,
     ) {
     }
 }

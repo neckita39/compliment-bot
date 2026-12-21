@@ -59,6 +59,7 @@ class ComplimentService
             currentDateTime: $day->now,
             occasion: $day->occasion,
             dayFlavor: $day->flavor,
+            newYearTask: $day->newYearTask,
             styleInstruction: $scheduled ? $this->stylePicker->pick() : null,
             recipientLabel: $this->telegramRecipientLabel($subscription),
         ));
@@ -121,6 +122,7 @@ class ComplimentService
             currentDateTime: $day->now,
             occasion: $day->occasion,
             dayFlavor: $day->flavor,
+            newYearTask: $day->newYearTask,
             styleInstruction: $scheduled ? $this->stylePicker->pick() : null,
             recipientLabel: sprintf(
                 'Б24: %s (id %d)',
@@ -178,6 +180,7 @@ class ComplimentService
             currentDateTime: $day->now,
             occasion: $day->occasion,
             dayFlavor: $day->flavor,
+            newYearTask: $day->newYearTask,
             recipientLabel: sprintf('Telegram (без подписки): %s (chat %s)', $name ?: 'Без имени', $chatId),
         ));
 

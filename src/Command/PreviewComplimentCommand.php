@@ -57,6 +57,7 @@ class PreviewComplimentCommand extends Command
             currentDateTime: $day->now,
             occasion: $day->occasion,
             dayFlavor: $day->flavor,
+            newYearTask: $day->newYearTask,
         );
 
         for ($i = 1; $i <= $count; $i++) {

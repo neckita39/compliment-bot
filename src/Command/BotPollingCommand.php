@@ -1005,6 +1005,7 @@ TEXT;
                 currentDateTime: $day->now,
                 occasion: $day->occasion,
                 dayFlavor: $day->flavor,
+                newYearTask: $day->newYearTask,
             ));
             $this->telegramService->sendMessage(
                 $chatId,
