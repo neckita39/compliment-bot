@@ -28,20 +28,28 @@ jobs:
           set -euo pipefail
           api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
           fetch() {
+            local max_seconds="$1"
+            shift
             curl --fail --silent --show-error --location --proto '=https' \
-              --connect-timeout 10 --max-time 45 --retry 2 --retry-max-time 100 \
+              --connect-timeout 10 --max-time "$max_seconds" --retry 2 --retry-max-time 100 \
               --header "Authorization: Bearer $GH_TOKEN" "$@"
           }
-          latest=$(fetch -H 'Accept: application/vnd.github.sha' "$api/commits/main")
-          if [[ "$latest" != "$GITHUB_SHA" ]]; then
-            echo "Refusing to deploy an outdated revision of main"
-            exit 1
-          fi
+          check_main() {
+            local latest
+            latest=$(fetch 45 -H 'Accept: application/vnd.github.sha' "$api/commits/main")
+            if [[ "$latest" != "$GITHUB_SHA" ]]; then
+              echo "Refusing to deploy an outdated revision of main"
+              exit 1
+            fi
+          }
+          check_main
           release=$(mktemp -d "$RUNNER_TEMP/compliment-bot.XXXXXXXX")
-          fetch "$api/tarball/$GITHUB_SHA" -o "$release.tar.gz"
+          # The JPEG collection takes several minutes over the home connection.
+          fetch 600 --speed-limit 4096 --speed-time 60 "$api/tarball/$GITHUB_SHA" -o "$release.tar.gz"
           gzip -dc "$release.tar.gz" > "$release.tar"
           test "$(git get-tar-commit-id < "$release.tar")" = "$GITHUB_SHA"
           tar -xf "$release.tar" -C "$release" --strip-components=1
+          check_main
           echo "RELEASE_DIR=$release" >> "$GITHUB_ENV"
 
       - name: Test, back up and deploy on Docker Desktop
