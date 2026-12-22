@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Dto\Postcard;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
@@ -32,36 +33,44 @@ class Bitrix24Service
 
     public function sendMessage(int $userId, string $message): bool
     {
-        $message .= "\n[size=10][i]Отправлено автоматически, но чувства настоящие[/i][/size]";
+        return $this->deliver($userId, $message, null);
+    }
 
+    public function sendPostcard(int $userId, string $message, Postcard $card): bool
+    {
+        return $this->deliver($userId, $message, $card);
+    }
+
+    private function deliver(int $userId, string $message, ?Postcard $card): bool
+    {
         $useBotApi = !empty($this->botId) && !empty($this->botClientId);
+        $url = $this->buildUrl($useBotApi ? 'imbot.message.add' : 'im.message.add');
+        $body = [
+            'DIALOG_ID' => (string) $userId,
+            'MESSAGE' => $message . "\n[size=10][i]Отправлено автоматически, но чувства настоящие[/i][/size]",
+        ];
+        if ($useBotApi) {
+            $url .= '?CLIENT_ID=' . urlencode($this->botClientId);
+            $body['BOT_ID'] = $this->botId;
+        }
+        if ($card !== null) {
+            $blocks = [['IMAGE' => [['LINK' => $card->url, 'PREVIEW' => $card->url]]]];
+            if ($card->sourceUrl !== null) {
+                $blocks[] = ['LINK' => ['NAME' => 'Открытка · Datool', 'LINK' => $card->sourceUrl]];
+            }
+            $body['ATTACH'] = ['BLOCKS' => $blocks];
+        }
 
         try {
-            if ($useBotApi) {
-                $url = $this->buildUrl('imbot.message.add') . '?CLIENT_ID=' . urlencode($this->botClientId);
-                $response = $this->httpClient->request('POST', $url, [
-                    'body' => [
-                        'BOT_ID' => $this->botId,
-                        'DIALOG_ID' => (string) $userId,
-                        'MESSAGE' => $message,
-                    ],
-                ]);
-            } else {
-                $response = $this->httpClient->request('POST', $this->buildUrl('im.message.add'), [
-                    'body' => [
-                        'DIALOG_ID' => (string) $userId,
-                        'MESSAGE' => $message,
-                    ],
-                ]);
+            $response = $this->httpClient->request('POST', $url, ['body' => $body]);
+            $data = $response->toArray(false);
+            if ($card !== null && str_contains(strtoupper((string) ($data['error'] ?? '')), 'ATTACH')) {
+                $this->logger->warning('Bitrix24 rejected postcard');
+                return $this->sendMessage($userId, $message);
             }
-
-            $data = $response->toArray();
-
-            if (isset($data['error'])) {
+            if (isset($data['error']) || $response->getStatusCode() >= 400 || empty($data['result'])) {
                 $this->logger->error('Bitrix24 sendMessage error', [
-                    'error' => $data['error'],
-                    'error_description' => $data['error_description'] ?? '',
-                    'user_id' => $userId,
+                    'error' => $data['error'] ?? $response->getStatusCode(),
                     'bot_mode' => $useBotApi,
                 ]);
                 return false;
@@ -69,10 +78,7 @@ class Bitrix24Service
 
             return true;
         } catch (\Exception $e) {
-            $this->logger->error('Bitrix24 sendMessage exception', [
-                'error' => $e->getMessage(),
-                'user_id' => $userId,
-            ]);
+            $this->logger->error('Bitrix24 sendMessage exception', ['error' => $e::class]);
             return false;
         }
     }

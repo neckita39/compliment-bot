@@ -1,6 +1,8 @@
 doctrine:
     dbal:
         url: '%env(resolve:DATABASE_URL)%'
+        # Эти две таблицы обслуживает DBAL, ORM не должен удалять их при diff.
+        schema_filter: '~^(?!postcard_(editions|reservations)$)~'
         profiling_collect_backtrace: '%kernel.debug%'
         use_savepoints: true
     orm:

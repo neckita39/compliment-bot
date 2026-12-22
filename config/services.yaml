@@ -43,6 +43,9 @@ parameters:
     env(DEEPSEEK_API_KEY): ''
     env(GIGACHAT_CLIENT_ID): ''
     env(GIGACHAT_CLIENT_SECRET): ''
+    env(POSTCARDS_ENABLED): '1'
+    env(POSTCARDS_DATOOL_ENABLED): '1'
+    env(POSTCARDS_BASE_URL): ''
 
 services:
     # default configuration for services in *this* file
@@ -65,6 +68,13 @@ services:
     App\Service\TelegramService:
         arguments:
             $botToken: '%telegram_bot_token%'
+
+    App\Service\PostcardPicker:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            $enabled: '%env(bool:POSTCARDS_ENABLED)%'
+            $datoolEnabled: '%env(bool:POSTCARDS_DATOOL_ENABLED)%'
+            $baseUrl: '%env(POSTCARDS_BASE_URL)%'
 
     App\Service\DeepSeekService:
         arguments:

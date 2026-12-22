@@ -34,7 +34,8 @@ class ComplimentService
         private DayContextProvider $dayContextProvider,
         private StylePicker $stylePicker,
         private EntityManagerInterface $entityManager,
-        private LoggerInterface $logger
+        private LoggerInterface $logger,
+        private ?PostcardPicker $postcards = null,
     ) {
     }
 
@@ -75,7 +76,12 @@ class ComplimentService
             $this->entityManager->flush();
         }
 
-        if (!$this->telegramService->sendMessage($subscription->getTelegramChatId(), $message)) {
+        $chatId = $subscription->getTelegramChatId();
+        $card = $scheduled ? $this->postcards?->reserve('telegram:' . $chatId, $now) : null;
+        $sent = $card === null
+            ? $this->telegramService->sendMessage($chatId, $message)
+            : $this->telegramService->sendPostcard($chatId, $message, $card);
+        if (!$sent) {
             throw new \RuntimeException(sprintf(
                 'Не удалось отправить сообщение в Telegram (chat_id %s)',
                 $subscription->getTelegramChatId()
@@ -141,7 +147,12 @@ class ComplimentService
             $this->entityManager->flush();
         }
 
-        if (!$this->bitrix24Service->sendMessage($subscription->getBitrix24UserId(), $message)) {
+        $userId = $subscription->getBitrix24UserId();
+        $card = $scheduled ? $this->postcards?->reserve('bitrix24:' . $userId, $now) : null;
+        $sent = $card === null
+            ? $this->bitrix24Service->sendMessage($userId, $message)
+            : $this->bitrix24Service->sendPostcard($userId, $message, $card);
+        if (!$sent) {
             throw new \RuntimeException(sprintf(
                 'Не удалось отправить сообщение в Битрикс24 (user_id %d)',
                 $subscription->getBitrix24UserId()

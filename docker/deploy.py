@@ -113,12 +113,15 @@ def prepare(plan, sha, volume):
         if archive.wait(timeout=10):
             raise RuntimeError("Could not package release files")
     # No Supervisor or application entrypoint in the candidate until all checks pass.
-    print("Checking dependencies, prompts, polling and database identity")
+    print("Checking dependencies, prompts, polling, postcards and database identity")
     result = compose(plan, "run", "--rm", "--no-deps", "-T", "--env", "COMPOSER_DISABLE_NETWORK=0",
                      "--entrypoint", "/bin/sh", "app", "-ec", """
         composer install --no-interaction --no-progress --no-scripts --optimize-autoloader
         php tests/TelegramPollingTest.php
         php tests/NewYearPromptTest.php
+        php tests/PostcardDeliveryTest.php
+        php tests/PostcardPickerTest.php
+        php tests/PostcardScheduleTest.php
         php bin/console lint:container
         php bin/console --no-ansi dbal:run-sql "SELECT system_identifier::text FROM pg_control_system()
             WHERE current_database() = 'app' AND to_regclass('subscriptions') IS NOT NULL"

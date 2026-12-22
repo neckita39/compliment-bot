@@ -61,6 +61,11 @@ class DayContextProvider
     ) {
     }
 
+    public static function isHoliday(\DateTimeInterface $date): bool
+    {
+        return isset(self::HOLIDAYS[$date->format('m-d')]);
+    }
+
     public function getContext(?\DateTimeInterface $birthday = null, ?\DateTimeInterface $now = null): DayContext
     {
         $now = $now ?? new \DateTimeImmutable('now', new \DateTimeZone(self::TIMEZONE));

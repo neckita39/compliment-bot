@@ -2,6 +2,7 @@
 
 namespace App\Service;
 
+use App\Dto\Postcard;
 use App\Enum\Role;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
@@ -81,14 +82,65 @@ class TelegramService
             $data = $response->toArray();
 
             if (!$data['ok']) {
-                $this->logger->error('Telegram sendMessage error', ['response' => $data]);
+                $this->logger->error('Telegram sendMessage error', ['code' => $data['error_code'] ?? null]);
                 return false;
             }
 
             return true;
         } catch (\Exception $e) {
-            $this->logger->error('Telegram sendMessage exception', ['error' => $e->getMessage()]);
+            $this->logger->error('Telegram sendMessage exception', ['error' => $e::class]);
             return false;
+        }
+    }
+
+    public function sendPostcard(string $chatId, string $text, Postcard $card): bool
+    {
+        $caption = $text;
+        if ($card->sourceUrl !== null) {
+            $caption .= "\n" . '<a href="' . self::escape($card->sourceUrl) . '">Открытка · Datool</a>';
+        }
+        if (mb_strlen($caption) > 1024) {
+            return $this->sendMessage($chatId, $text);
+        }
+
+        $photo = $card->url;
+        if ($card->localPath !== null) {
+            $context = stream_context_create(['http' => ['content_type' => 'image/jpeg']]);
+            $photo = @fopen($card->localPath, 'rb', false, $context);
+            if ($photo === false) {
+                return $this->sendMessage($chatId, $text);
+            }
+        }
+
+        try {
+            $response = $this->httpClient->request('POST', $this->getApiUrl('sendPhoto'), [
+                'body' => [
+                    'chat_id' => $chatId,
+                    'photo' => $photo,
+                    'caption' => $caption,
+                    'show_caption_above_media' => 'true',
+                    'parse_mode' => 'HTML',
+                ],
+                'max_duration' => 25,
+            ]);
+            $data = $response->toArray(false);
+            if (($data['ok'] ?? false) === true) {
+                return true;
+            }
+            $code = $data['error_code'] ?? $response->getStatusCode();
+            $this->logger->warning('Telegram rejected postcard', ['code' => $code]);
+            // При таймауте сообщение могло уйти. Повторяем только при явном отказе.
+            if (($data['ok'] ?? null) === false && in_array($code, [400, 413], true)) {
+                return $this->sendMessage($chatId, $text);
+            }
+            return false;
+        } catch (\Exception $e) {
+            $this->logger->error('Telegram sendPhoto exception', ['error' => $e::class]);
+            return false;
+        } finally {
+            if (is_resource($photo)) {
+                fclose($photo);
+            }
         }
     }
 
