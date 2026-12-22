@@ -51,6 +51,12 @@ class ProductionTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 deploy.check_database()
 
+    def test_runner_uses_only_the_private_runtime_config(self):
+        template = (deploy.ROOT / "docker/compose.runtime.yml").read_text()
+        self.assertIn("env_file: ./bot.env", template)
+        self.assertNotIn("/Desktop/", template)
+        self.assertNotIn(".:/var/www/html", template)
+
     def test_abort_if_application_connects_to_another_cluster(self):
         with patch("deploy.docker", return_value="7234567890123456789"):
             deploy.verify_cluster("cluster_id\n 7234567890123456789\n")
@@ -65,6 +71,7 @@ class ProductionTest(unittest.TestCase):
         runtime = self.root / "runtime"
         runtime.mkdir()
         (runtime / "compose.yaml").write_text("active")
+        (runtime / "bot.env").touch()
         with patch("deploy.STATE", self.root):
             deploy.deploy(self.sha, check_only=True)
             prepare.side_effect = RuntimeError("Bad candidate")

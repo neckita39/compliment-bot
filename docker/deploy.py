@@ -91,7 +91,9 @@ def prepare(plan, sha, volume):
         raise RuntimeError("Expected an independent code volume")
     template = (ROOT / "docker/compose.runtime.yml").read_text()
     plan.write_text(template.replace("__BASE_IMAGE__", image).replace("__CODE_VOLUME__", volume))
+    print("Checking the runtime Compose configuration")
     compose(plan, "config", "--quiet")
+    print("Staging code on a separate Docker volume")
     docker("volume", "create", volume)
     # Stream an allowlist, never mount the Mac checkout or copy its .env into Docker.
     files = ["bin", "config", "docker/supervisor", "migrations", "public", "src", "tests",
@@ -111,6 +113,7 @@ def prepare(plan, sha, volume):
         if archive.wait(timeout=10):
             raise RuntimeError("Could not package release files")
     # No Supervisor or application entrypoint in the candidate until all checks pass.
+    print("Checking dependencies, prompts, polling and database identity")
     result = compose(plan, "run", "--rm", "--no-deps", "-T", "--env", "COMPOSER_DISABLE_NETWORK=0",
                      "--entrypoint", "/bin/sh", "app", "-ec", """
         composer install --no-interaction --no-progress --no-scripts --optimize-autoloader
@@ -148,8 +151,8 @@ def deploy(sha, check_only):
         raise ValueError("Expected a complete commit SHA")
     runtime = STATE / "runtime"
     live = runtime / "compose.yaml"
-    if not live.is_file():
-        raise RuntimeError("This host has no active runtime manifest")
+    if not live.is_file() or not (runtime / "bot.env").is_file():
+        raise RuntimeError("Expected the runtime manifest and its private bot.env")
     with (runtime / "deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         check_database()

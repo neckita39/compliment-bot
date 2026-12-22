@@ -2,7 +2,9 @@
 
 ⚠️ **ВАЖНО**: Старые креденшалы были в истории Git, поэтому были пересозданы.
 
-## Новые креденшалы (для .env файла):
+Для бота на домашнем Mac меняйте переменные в `~/Library/Application Support/compliment-bot/runtime/bot.env` и запускайте [Deploy для main](DEPLOYMENT.md#обновление-на-домашнем-mac).
+
+## Переменные .env для отдельной установки
 
 ```bash
 GIGACHAT_CLIENT_ID=6c07c6aa-375d-4ea4-af5e-44b86d966b91

@@ -1,7 +1,8 @@
 # Production on Docker Desktop. deploy.py substitutes the two release identifiers.
 x-runtime: &runtime
   image: __BASE_IMAGE__
-  env_file: ${HOME}/Desktop/compliment-bot/.env
+  # Relative to the active manifest. The runner must not depend on macOS Desktop access.
+  env_file: ./bot.env
   volumes: ["code:/var/www/html"]
   networks: [bot]
   restart: unless-stopped
