@@ -43,8 +43,11 @@ class ComplimentService
      * Генерирует и отправляет комплимент Telegram-подписчику.
      * Возвращает текст комплимента; бросает исключение, если доставка не удалась.
      */
-    public function sendToTelegram(Subscription $subscription, bool $scheduled = false): string
-    {
+    public function sendToTelegram(
+        Subscription $subscription,
+        bool $scheduled = false,
+        bool $withPostcard = false,
+    ): string {
         $role = Role::tryFrom($subscription->getRole()) ?? Role::Neutral;
         $ordinal = $this->complimentHistoryRepository->countBySubscription($subscription) + 1;
 
@@ -77,7 +80,9 @@ class ComplimentService
         }
 
         $chatId = $subscription->getTelegramChatId();
-        $card = $scheduled ? $this->postcards?->reserve('telegram:' . $chatId, $now) : null;
+        $card = ($scheduled || $withPostcard)
+            ? $this->postcards?->reserve('telegram:' . $chatId, $now, $scheduled)
+            : null;
         $sent = $card === null
             ? $this->telegramService->sendMessage($chatId, $message)
             : $this->telegramService->sendPostcard($chatId, $message, $card);
@@ -111,8 +116,11 @@ class ComplimentService
      * Генерирует и отправляет комплимент подписчику Битрикс24.
      * Возвращает текст комплимента; бросает исключение, если доставка не удалась.
      */
-    public function sendToBitrix24(Bitrix24Subscription $subscription, bool $scheduled = false): string
-    {
+    public function sendToBitrix24(
+        Bitrix24Subscription $subscription,
+        bool $scheduled = false,
+        bool $withPostcard = false,
+    ): string {
         $role = Role::tryFrom($subscription->getRole()) ?? Role::Teammate;
         $ordinal = $this->b24ComplimentHistoryRepository->countBySubscription($subscription) + 1;
 
@@ -148,7 +156,9 @@ class ComplimentService
         }
 
         $userId = $subscription->getBitrix24UserId();
-        $card = $scheduled ? $this->postcards?->reserve('bitrix24:' . $userId, $now) : null;
+        $card = ($scheduled || $withPostcard)
+            ? $this->postcards?->reserve('bitrix24:' . $userId, $now, $scheduled)
+            : null;
         $sent = $card === null
             ? $this->bitrix24Service->sendMessage($userId, $message)
             : $this->bitrix24Service->sendPostcard($userId, $message, $card);

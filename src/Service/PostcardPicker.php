@@ -6,6 +6,7 @@ namespace App\Service;
 
 use App\Dto\Postcard;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
@@ -33,7 +34,7 @@ final class PostcardPicker
     ) {
     }
 
-    public function reserve(string $recipient, \DateTimeInterface $now): ?Postcard
+    public function reserve(string $recipient, \DateTimeInterface $now, bool $scheduled = true): ?Postcard
     {
         if (!$this->enabled) {
             return null;
@@ -41,18 +42,18 @@ final class PostcardPicker
 
         try {
             $day = \DateTimeImmutable::createFromInterface($now)->setTimezone(new \DateTimeZone('Europe/Moscow'));
-            return $this->pick(hash('sha256', $recipient), $day);
+            return $this->pick(hash('sha256', $recipient), $day, $scheduled);
         } catch (\Throwable $e) {
             $this->logger->warning('Postcards unavailable, sending text only', ['error' => $e::class]);
             return null;
         }
     }
 
-    private function pick(string $recipient, \DateTimeImmutable $day): ?Postcard
+    private function pick(string $recipient, \DateTimeImmutable $day, bool $scheduled): ?Postcard
     {
         $date = $day->format('Y-m-d');
         $history = $this->db->fetchAllAssociative(
-            'SELECT recipient, digest, scheduled_on FROM postcard_reservations
+            'SELECT recipient, digest, scheduled_on, is_scheduled FROM postcard_reservations
              WHERE recipient = ? OR scheduled_on = ?',
             [$recipient, $date]
         );
@@ -60,7 +61,7 @@ final class PostcardPicker
         $personal = 0;
         foreach ($history as $row) {
             if ($row['recipient'] === $recipient) {
-                if ($row['scheduled_on'] === $date) {
+                if ($scheduled && $row['is_scheduled'] && $row['scheduled_on'] === $date) {
                     return null;
                 }
                 ++$personal;
@@ -79,9 +80,10 @@ final class PostcardPicker
         foreach (array_diff_key($cards, $seen) as $digest => $card) {
             // Два воркера могут прочитать одинаковую историю. Решает уникальный индекс.
             if ($this->db->executeStatement(
-                'INSERT INTO postcard_reservations (recipient, digest, scheduled_on)
-                 VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
-                [$recipient, $digest, $date]
+                'INSERT INTO postcard_reservations (recipient, digest, scheduled_on, is_scheduled)
+                 VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+                [$recipient, $digest, $date, $scheduled],
+                [ParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::BOOLEAN]
             ) === 1) {
                 return $card;
             }

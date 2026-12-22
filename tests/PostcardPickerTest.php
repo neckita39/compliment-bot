@@ -6,12 +6,14 @@ use App\Service\PostcardPicker;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Schema\Schema;
 use DoctrineMigrations\Version20261222190000;
+use DoctrineMigrations\Version20261222195500;
 use Psr\Log\NullLogger;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
 require __DIR__ . '/../vendor/autoload.php';
 require __DIR__ . '/../migrations/Version20261222190000.php';
+require __DIR__ . '/../migrations/Version20261222195500.php';
 
 function expectCard(bool $ok, string $reason): void
 {
@@ -27,6 +29,18 @@ $migration->up(new Schema());
 foreach ($migration->getSql() as $query) {
     $db->executeStatement((string) $query);
 }
+$db->insert('postcard_reservations', [
+    'recipient' => hash('sha256', 'bitrix24:previous'),
+    'digest' => hash_file('sha256', __DIR__ . '/../public/postcards/frog.jpg'),
+    'scheduled_on' => '2026-12-22',
+]);
+$upgrade = new Version20261222195500($db, $logger);
+$upgrade->up(new Schema());
+foreach ($upgrade->getSql() as $query) {
+    $db->executeStatement((string) $query);
+}
+expectCard((int) $db->fetchOne('SELECT COUNT(*) FROM postcard_reservations WHERE is_scheduled') === 1,
+    'Потеряна история старых плановых отправок');
 
 $root = dirname(__DIR__);
 $base = new DateTimeImmutable('2026-12-23 08:00 Europe/Moscow');
@@ -74,7 +88,7 @@ for ($i = 0; $i < 90; ++$i) {
 }
 expectCard(count($requests) === 90 && $remote > 0, 'Ожидался один утренний выпуск в день');
 expectCard(isset($newYear['12-31'], $newYear['01-01']), 'Праздничные открытки не попали в рассылку');
-expectCard((int) $db->fetchOne('SELECT COUNT(*) FROM postcard_reservations') === 1800, 'Потеря истории');
+expectCard((int) $db->fetchOne('SELECT COUNT(*) FROM postcard_reservations') === 1801, 'Потеря истории');
 
 $offline = new MockHttpClient([new MockResponse('', ['error' => 'timeout']), new MockResponse('<html>')]);
 $day = $base->modify('+100 days');
@@ -83,6 +97,11 @@ expectCard($picker->reserve('telegram:offline', $day)?->localPath !== null, 'С�
 expectCard($picker->reserve('telegram:offline', $day->modify('+1 day'))?->localPath !== null, 'HTML вместо JPEG');
 expectCard((int) $db->fetchOne('SELECT COUNT(*) FROM postcard_editions') === 90, 'В каталоге появился мусор');
 $picker = new PostcardPicker($db, $http, $logger, $root, datoolEnabled: false);
+$previous = $base->modify('-1 day');
+expectCard($picker->reserve('bitrix24:previous', $previous) === null, 'Повтор плановой открытки после миграции');
+$manual = $picker->reserve('bitrix24:previous', $previous, scheduled: false);
+expectCard($manual && !str_ends_with($manual->url, 'frog.jpg'), 'Повтор ранее выданной открытки вручную');
+expectCard($picker->reserve('bitrix24:previous', $previous) === null, 'Ручная выдача сбросила ограничение плановых');
 $day = $day->modify('+1 month');
 $size = count(glob($root . '/public/postcards/*.jpg'));
 expectCard($size >= count($keys), 'Для первого дня нужны разные открытки на всех');

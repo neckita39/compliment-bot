@@ -1336,7 +1336,7 @@ TEXT;
         $backKeyboard = ['inline_keyboard' => [[['text' => '◀️ Назад', 'callback_data' => 'admin_sub_' . $subscriptionId]]]];
 
         try {
-            $compliment = TelegramService::escape($this->complimentService->sendToTelegram($subscription));
+            $compliment = TelegramService::escape($this->complimentService->sendToTelegram($subscription, withPostcard: true));
 
             $emoji = Role::tryFrom($subscription->getRole())?->emoji() ?? '💬';
             $name = TelegramService::escape($subscription->getTelegramFirstName() ?: 'подписчику');
@@ -1644,7 +1644,7 @@ TEXT;
         $backKeyboard = ['inline_keyboard' => [[['text' => '◀️ Назад', 'callback_data' => 'b24_sub_' . $subscriptionId]]]];
 
         try {
-            $compliment = TelegramService::escape($this->complimentService->sendToBitrix24($subscription));
+            $compliment = TelegramService::escape($this->complimentService->sendToBitrix24($subscription, withPostcard: true));
 
             $name = TelegramService::escape($subscription->getBitrix24UserName() ?: 'подписчику');
             $emoji = Role::tryFrom($subscription->getRole())?->emoji() ?? '🤝';
