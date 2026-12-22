@@ -1,5 +1,6 @@
 """Автономные проверки деплоя. Docker и доступ к серверу не нужны."""
 
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,44 @@ class ProductionTest(unittest.TestCase):
         self.assertIn("env_file: ./bot.env", template)
         self.assertNotIn("/Desktop/", template)
         self.assertNotIn(".:/var/www/html", template)
+
+    def test_postcard_manifest_matches_checkout(self):
+        manifest = (deploy.ROOT / "docker/postcards.sha256").read_text().splitlines()
+        self.assertGreaterEqual(len(manifest), 20)
+        # GitHub tarballs omit this directory. The deployment restores it before staging.
+        assets = deploy.ROOT / "public/postcards"
+        if assets.is_dir():
+            expected = {f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(deploy.ROOT)}"
+                        for p in assets.rglob("*.jpg")}
+            self.assertEqual(expected, set(manifest))
+
+    def test_restore_verified_postcards_from_running_release(self):
+        (self.root / "docker").mkdir()
+        filename = "public/postcards/winter/cat.jpg"
+        digest = hashlib.sha256(b"photo").hexdigest()
+        (self.root / "docker/postcards.sha256").write_text(f"{digest}  {filename}\n")
+
+        def copy_from_app(*args):
+            self.assertEqual("cp", args[0])
+            source = Path(args[-1]) / "winter/cat.jpg"
+            source.parent.mkdir()
+            source.write_bytes(b"photo")
+
+        with patch("deploy.ROOT", self.root), patch("deploy.docker", side_effect=copy_from_app), \
+                patch("deploy.subprocess.run") as download:
+            deploy.restore_postcards(self.sha)
+            download.assert_not_called()
+        self.assertEqual(b"photo", (self.root / filename).read_bytes())
+
+    def test_invalid_download_aborts_deployment(self):
+        (self.root / "docker").mkdir()
+        path = self.root / "docker/postcards.sha256"
+        path.write_text("0" * 64 + "  public/postcards/cat.jpg\n")
+        with patch("deploy.ROOT", self.root), patch("deploy.docker"), \
+                patch("deploy.subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout=b"wrong")):
+            with self.assertRaises(RuntimeError):
+                deploy.restore_postcards(self.sha)
+        self.assertFalse((self.root / "public/postcards/cat.jpg").exists())
 
     def test_abort_if_application_connects_to_another_cluster(self):
         with patch("deploy.docker", return_value="7234567890123456789"):

@@ -1,0 +1,2 @@
+# The runner restores these JPEGs from the previous release or their pinned URLs.
+public/postcards export-ignore

@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -82,6 +83,36 @@ def base_image():
     return image
 
 
+def restore_postcards(sha):
+    """Keep the source archive small and only download new, verified JPEGs."""
+    manifest = (ROOT / "docker/postcards.sha256").read_text().splitlines()
+    with tempfile.TemporaryDirectory() as temp:
+        if not (ROOT / "public/postcards").exists():
+            try:
+                docker("cp", f"{PROJECT}-app-1:/var/www/html/public/postcards/.", temp)
+            except subprocess.CalledProcessError:
+                print("No previous postcard collection available")
+        for line in manifest:
+            digest, name = line.split()
+            if not re.fullmatch(r"public/postcards/(?:winter/|new-year/)?[a-z0-9_-]+\.jpg", name):
+                raise ValueError("Unexpected postcard path")
+            target = ROOT / name
+            source = Path(temp) / target.relative_to(ROOT / "public/postcards")
+            if target.is_file():
+                if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+                    raise RuntimeError(f"Unexpected local postcard: {name}")
+                continue
+            data = source.read_bytes() if source.is_file() else b""
+            if hashlib.sha256(data).hexdigest() != digest:
+                url = f"https://raw.githubusercontent.com/neckita39/compliment-bot/{sha}/{name}"
+                data = subprocess.run(["curl", "-fsS", "--max-time", "40", "--retry", "2", url],
+                                      check=True, stdout=subprocess.PIPE, timeout=130).stdout
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise RuntimeError(f"Postcard checksum mismatch: {name}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+
+
 def prepare(plan, sha, volume):
     image = base_image()
     current = docker("inspect", "--format",
@@ -93,6 +124,8 @@ def prepare(plan, sha, volume):
     plan.write_text(template.replace("__BASE_IMAGE__", image).replace("__CODE_VOLUME__", volume))
     print("Checking the runtime Compose configuration")
     compose(plan, "config", "--quiet")
+    print("Verifying postcard collection")
+    restore_postcards(sha)
     print("Staging code on a separate Docker volume")
     docker("volume", "create", volume)
     # Stream an allowlist, never mount the Mac checkout or copy its .env into Docker.
@@ -104,6 +137,9 @@ def prepare(plan, sha, volume):
                "-v", f"{current}:/previous:ro", "-v", f"{volume}:/var/www/html", image,
                "-ec", """
                   tar -xf -
+                  # Workers run as www-data, including when a private SSH umask was used.
+                  chmod -R a+rX bin config docker migrations public src tests
+                  chmod a+r composer.json composer.lock symfony.lock
                   touch .env
                   echo "$1" > .release
                   mkdir -p var/cache var/log
@@ -123,6 +159,7 @@ def prepare(plan, sha, volume):
         php tests/PostcardPickerTest.php
         php tests/PostcardScheduleTest.php
         php bin/console lint:container
+        su -s /bin/sh www-data -c 'test -r public/postcards/frog.jpg && php bin/console --version'
         php bin/console --no-ansi dbal:run-sql "SELECT system_identifier::text FROM pg_control_system()
             WHERE current_database() = 'app' AND to_regclass('subscriptions') IS NOT NULL"
     """, timeout=180)
