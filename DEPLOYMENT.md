@@ -1,6 +1,49 @@
 # 🚀 Развертывание Compliment Bot
 
-## Быстрый старт
+## Обновление на домашнем Mac
+
+Ветка `main` разворачивается через [Deploy](.github/workflows/deploy.yml) на self-hosted runner. Повторный запуск доступен в GitHub Actions через **Run workflow** для `main`. Каждый запуск сверяет SHA с текущей вершиной ветки и меткой внутри архива GitHub.
+
+Действующий проект `compliment-bot-runtime` работает в Docker Desktop с явным контекстом `desktop-linux`. PostgreSQL остаётся в контейнере `compliment-bot-db-1` с томом `compliment-bot_db_data`. В Colima осталась устаревшая база. Параллельный запуск двух ботов с одним токеном может привести к двойным отправкам.
+
+**На домашнем Mac не запускайте корневой `docker-compose.yml` и старые версии задания Deploy.** При подключении папки рабочего стола напрямую Docker Desktop зависал. Сейчас контейнеры читают код из отдельного тома релиза. Из каталога `~/Desktop/compliment-bot` используется только `.env`. Версию в работе показывает файл `.release` в контейнере.
+
+### Что происходит при обновлении
+
+1. [Скрипт деплоя](docker/deploy.py) проверяет контекст, том и сеть базы, готовит отдельный том с кодом и устанавливает зависимости. Образ PHP переиспользуется при неизменных Dockerfile и entrypoint.
+2. Пока предыдущий бот работает, временный контейнер проверяет промпты, опрос Telegram с имитацией ответов и конфигурацию Symfony. Скрипт сверяет идентификатор кластера PostgreSQL из приложения с рабочим контейнером базы, затем создаёт и проверяет резервную копию.
+3. Скрипт останавливает прежний Supervisor, запускает приложение с миграциями и ждёт готовности PHP-FPM и четырёх процессов. После сверки версии в обоих контейнерах сохраняет манифест релиза.
+4. При ошибке переключения скрипт пробует вернуть предыдущие контейнеры. Откат не отменяет миграции. Изменения схемы должны оставаться совместимыми с предыдущей версией.
+
+### Проверка состояния
+
+На домашнем Mac выполните команды в терминале учётной записи, под которой работает runner.
+
+```bash
+state="$HOME/Library/Application Support/compliment-bot"
+docker --context desktop-linux compose -p compliment-bot-runtime -f "$state/runtime/compose.yaml" ps
+docker --context desktop-linux exec compliment-bot-db-1 pg_isready -U app -d app
+docker --context desktop-linux exec compliment-bot-runtime-app-1 cat /var/www/html/.release
+docker --context desktop-linux exec compliment-bot-runtime-supervisor-1 \
+  supervisorctl -c /var/www/html/docker/supervisor/supervisord.conf status
+```
+
+Файл `runtime/deploy.log` в каталоге `$state` хранит диагностику последней попытки. В `runtime/previous.yaml` лежит предыдущий манифест, в `backups/` хранятся дампы. Не публикуйте содержимое этих файлов.
+
+### Ручной запуск по SSH
+
+Если runner недоступен, на этом же Mac можно запустить скрипт через SSH из **распакованного архива проверенного коммита**. Нужны Python 3, Docker Desktop, плагин Compose с поддержкой `--wait` и действующий манифест. Переменная `sha` должна содержать полный идентификатор этого же коммита.
+
+```bash
+python3 -B tests/test_deploy.py
+python3 -u docker/deploy.py "$sha" --check
+# После успешной проверки для переключения на новую версию
+python3 -u docker/deploy.py "$sha"
+```
+
+## Быстрый старт для отдельной установки
+
+Дальнейшие команды предназначены для разработки на другой машине с отдельным токеном Telegram.
 
 Для запуска бота нужно выполнить всего 3 шага:
 

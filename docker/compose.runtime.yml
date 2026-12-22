@@ -1,0 +1,49 @@
+# Production on Docker Desktop. deploy.py substitutes the two release identifiers.
+x-runtime: &runtime
+  image: __BASE_IMAGE__
+  env_file: ${HOME}/Desktop/compliment-bot/.env
+  volumes: ["code:/var/www/html"]
+  networks: [bot]
+  restart: unless-stopped
+
+services:
+  app:
+    <<: *runtime
+    environment:
+      # Dependencies were fetched and checked in the candidate before switchover.
+      COMPOSER_DISABLE_NETWORK: "1"
+    healthcheck:
+      # PID 1 becomes php-fpm only after entrypoint finishes the migrations.
+      test: ["CMD-SHELL", "test -s .release && test -f vendor/autoload.php && grep -q '^php-fpm' /proc/1/comm && php-fpm -t"]
+      interval: 5s
+      timeout: 5s
+      start_period: 90s
+      retries: 5
+
+  supervisor:
+    <<: *runtime
+    depends_on:
+      app:
+        condition: service_healthy
+    entrypoint: []
+    command: ["/usr/bin/supervisord", "-c", "/var/www/html/docker/supervisor/supervisord.conf"]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          supervisorctl -c /var/www/html/docker/supervisor/supervisord.conf
+          status telegram-bot messenger-consumer scheduler-worker scheduler-trigger
+          | grep -c ' RUNNING ' | grep -qx 4
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 4
+
+volumes:
+  code:
+    external: true
+    name: __CODE_VOLUME__
+networks:
+  bot:
+    external: true
+    name: compliment-bot_compliment-bot

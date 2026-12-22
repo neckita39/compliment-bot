@@ -3,33 +3,53 @@ name: Deploy
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compliment-bot-production
+  cancel-in-progress: false
 
 jobs:
   deploy:
-    runs-on: self-hosted
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, macOS, X64]
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Pull latest code
+      - name: Fetch and verify the source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cd ~/Desktop/compliment-bot
-          git fetch origin main
-          git reset --hard origin/main
+          set -euo pipefail
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
+          fetch() {
+            curl --fail --silent --show-error --location --proto '=https' \
+              --connect-timeout 10 --max-time 45 --retry 2 --retry-max-time 100 \
+              --header "Authorization: Bearer $GH_TOKEN" "$@"
+          }
+          latest=$(fetch -H 'Accept: application/vnd.github.sha' "$api/commits/main")
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "Refusing to deploy an outdated revision of main"
+            exit 1
+          fi
+          release=$(mktemp -d "$RUNNER_TEMP/compliment-bot.XXXXXXXX")
+          fetch "$api/tarball/$GITHUB_SHA" -o "$release.tar.gz"
+          gzip -dc "$release.tar.gz" > "$release.tar"
+          test "$(git get-tar-commit-id < "$release.tar")" = "$GITHUB_SHA"
+          tar -xf "$release.tar" -C "$release" --strip-components=1
+          echo "RELEASE_DIR=$release" >> "$GITHUB_ENV"
 
-      - name: Build and deploy
+      - name: Test, back up and deploy on Docker Desktop
         run: |
-          cd ~/Desktop/compliment-bot
-          export PATH="/usr/local/bin:$PATH"
-          # Контекст пинуем явно. На машине их три (colima, default,
-          # desktop-linux), и они смотрят в разные демоны со своими томами.
-          # 2026-08-02 деплой ушёл в colima и поднял там чистый стек, а старый
-          # под Docker Desktop продолжал работать со своей базой. Два поллера на
-          # одном токене дрались за getUpdates (409 Conflict): список подписчиков
-          # показывал то 14 человек, то 25, комплимент уходил дважды, кнопки
-          # «Назад» срабатывали через раз. Живём в colima; стек под Docker
-          # Desktop остановлен и не нужен.
-          export DOCKER_CONTEXT=colima
-          docker compose up -d --build
-          # Код монтируется volume'ом: при неизменённом образе контейнеры не
-          # пересоздаются, и долгоживущие PHP-процессы (поллинг, воркеры)
-          # продолжают крутить старый код, а entrypoint не прогоняет миграции.
-          # Принудительно пересоздаём app (миграции) и supervisor (процессы).
-          docker compose up -d --force-recreate --no-deps app supervisor
+          set -euo pipefail
+          export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
+          cd "$RELEASE_DIR"
+          python3 -B tests/test_deploy.py
+          umask 077
+          log="$HOME/Library/Application Support/compliment-bot/runtime/deploy.log"
+          python3 -u docker/deploy.py "$GITHUB_SHA" 2> "$log"

@@ -113,7 +113,7 @@ php bin/console app:bot:polling
 php bin/console messenger:consume scheduler_compliments
 ```
 
-### Docker
+### Docker для локальной разработки с отдельным токеном
 ```bash
 docker-compose up -d
 # Миграции выполняются автоматически через entrypoint.sh
@@ -172,8 +172,8 @@ GigaChat с 2026-07-31 — фоллбэк (основной движок DeepSee
 
 ## Деплой
 - Бот работает на машине 192.168.1.95 (`ssh user@192.168.1.95`)
-- **Авто-деплой**: push в `main` → GitHub Actions self-hosted runner → `git reset --hard origin/main` + `docker compose up -d --build` (см. `.github/workflows/deploy.yml`)
-- **Контекст Docker пинуется явно** (`DOCKER_CONTEXT=colima`): на машине их три (`colima`, `default`, `desktop-linux`) с разными демонами, томами и контейнерами. Деплой без пина уходил в активный контекст — 2026-08-02 так получилось два параллельных стека, два поллера на одном токене и 409 Conflict в `getUpdates`: списки подписчиков различались от нажатия к нажатию, комплимент уходил дважды, «Назад» срабатывал через раз. `docker ps` без `--context` этого не покажет — при странностях с данными обходить все контексты
+- Push в `main` запускает GitHub Actions на домашнем Mac. Скрипт `docker/deploy.py` получает проверенный архив коммита и обновляет проект `compliment-bot-runtime` в контексте `desktop-linux`. Подробности и команды проверки есть в [DEPLOYMENT.md](DEPLOYMENT.md#обновление-на-домашнем-mac).
+- Рабочая БД находится в `compliment-bot-db-1` в Docker Desktop. В Colima осталась старая копия. Запуск второго процесса с тем же токеном приводит к конфликтам в `getUpdates` и повторным рассылкам. На рабочей машине не запускайте корневой `docker-compose.yml`.
 - Миграции выполняются автоматически при старте контейнера (docker/php/entrypoint.sh)
 
 ## Supervisor-процессы

@@ -4,6 +4,7 @@ namespace App\Service;
 
 use App\Enum\Role;
 use Psr\Log\LoggerInterface;
+use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 class TelegramService
@@ -37,22 +38,25 @@ class TelegramService
                     'offset' => $offset,
                     'timeout' => $timeout,
                 ],
+                // Telegram держит пустой запрос до $timeout секунд. Даём запас на сеть.
+                'timeout' => $timeout + 10,
+                'max_duration' => $timeout + 15,
             ]);
 
             $data = $response->toArray();
 
-            if (!$data['ok']) {
-                $this->logger->error('Telegram getUpdates error', ['response' => $data]);
+            if (!($data['ok'] ?? false)) {
+                $this->logger->error('Telegram getUpdates error', ['code' => $data['error_code'] ?? null]);
                 return [];
             }
 
             return $data['result'] ?? [];
         } catch (\Exception $e) {
-            $this->logger->error('Telegram getUpdates exception', [
-                'error' => $e->getMessage(),
-                'class' => get_class($e),
-                'trace' => $e->getTraceAsString()
-            ]);
+            // URL в сообщении исключения содержит токен бота.
+            $reason = $e instanceof HttpExceptionInterface
+                ? 'HTTP ' . $e->getResponse()->getStatusCode()
+                : $e::class;
+            $this->logger->error('Telegram getUpdates exception: ' . $reason);
             return [];
         }
     }
